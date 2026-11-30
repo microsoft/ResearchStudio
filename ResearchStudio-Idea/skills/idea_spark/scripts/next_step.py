@@ -79,6 +79,16 @@ def _read_json(path: Path):
 
 
 
+def _coverage_note(p0: Path) -> str:
+    """One line naming the retrieval channels that returned nothing, for the step that consumes the corpus."""
+    try:
+        from scripts.coverage import one_line
+        line = one_line(json.loads((p0 / 'retrieval_coverage.json').read_text()))
+    except Exception:
+        return ''
+    return (' RETRIEVAL WAS INCOMPLETE — ' + line + '. Record it in retrieval_gaps.') if line else ''
+
+
 def _attempt_dirs(d: Path) -> list:
     """Archived gauntlet attempts, ordered by index (attempt_1, attempt_2, ...)."""
     out = []
@@ -359,6 +369,9 @@ def _retrieval_next_step(run_dir: Path, root: Path, query: str | None = None, em
                      str(p0 / 'lit_table.md'),
                      ft_cache_line,
                      str(p0 / 'lit_results.json')]
+        _cov_path = p0 / 'retrieval_coverage.json'
+        if _cov_path.exists():
+            p1_inputs.append(str(_cov_path) + ' (which retrieval channels returned nothing; fill retrieval_gaps from it)')
         if user_compute:
             p1_inputs.insert(1, f'standing user compute default (IDEASPARK_DEFAULT_COMPUTE, '
                                 f'overrides factory default; user query still wins): "{user_compute}"')
@@ -387,7 +400,7 @@ def _retrieval_next_step(run_dir: Path, root: Path, query: str | None = None, em
                      output=str(p1),
                      notes='Routing signal to return: `state` (proceed | do_not_generate). '
                            'If do_not_generate: write ' + str(d / 'do_not_generate.md') +
-                           ' with the remedial steps and stop.',
+                           ' with the remedial steps and stop.' + _coverage_note(p0),
                      run_dir=d)
     p1_doc = _read_json(p1) or {}
     if p1_doc.get('state') == 'do_not_generate':

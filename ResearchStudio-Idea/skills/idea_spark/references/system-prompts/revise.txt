@@ -89,6 +89,12 @@ Output path: `$RUN_DIR/phase3_revise/phase3_revise_output.json`.
 
 The flow merges your patch deterministically; Phase 4 reads the merged `final_candidate.json`.
 
+PRIOR-METHOD CLAIMS: a target with `claim_ref` comes from the audit's prior_method_grounding. Narrow the
+claim to the members that hold (replace prior_method_claims, and every field that states the claim: hook,
+gap_closure, differentiation_from_lit, core_mechanism_reasoning), or restate its predicate so it is true of
+the members you keep. A member the grounding shows does not hold may not stay in a claim with unchanged
+predicates — the record step refuses that patch.
+
 PRUNE / RE-REVISION: when phase3_revise/post_revision_findings.json exists, its `targets` list carries
 the reviewer's own targets — `P#` (an executed removal test left every claim standing: delete that
 component with `replace` on the fields that mention it, keeping the rest byte-identical; do not defend

@@ -229,8 +229,25 @@ Output (strict JSON):
     "..."
   ],
 
+  "prior_method_claims": [
+    {"claim_id": "C1",
+     "claim": "<a statement this candidate makes about what named prior methods do or share — the property its gap or mechanism rests on>",
+     "scope": "family | single",
+     "predicates": ["<a checkable CLASS-MEMBERSHIP property, e.g. 'redistributes only the terminal reward: no learned critic, no signal beyond the verifier', 'preserves the sign of the episode advantage at every step'>"],
+     "methods": [{"paper_id": "<exactly as phase0/lit_table.md lists it>", "name": "<method name>"}]}
+  ],
+
   "composition_note": "<echo VERBATIM from phase2_select.composition_note (empty string when it was empty). Optional compatibility note; a single pattern needs no special defense.>"
 }
+
+prior_method_claims — every load-bearing statement the candidate makes about what named prior methods
+do or share: the property it exploits, the gap it says they leave, a family it says they form. A family
+claim lists EVERY member it ranges over. Predicates are class-membership properties (does the method
+conserve a quantity, use a learned critic, consume signal outside the terminal verifier, preserve a
+sign), not knob values. Read each named paper's method text (phase0/fulltext/) before you claim
+anything about it. [] only when the candidate rests on no characterization of named prior work. The
+audit grounds every method x predicate cell against that paper's own text; a member that does not hold
+is removed from the claim, and a gap that exists only under a false family claim is not a gap.
 
 Theory applicability: when no data are sampled and no empirical method is claimed,
 observation-model and GPU consumption may be explicitly n/a with a reason. Falsification

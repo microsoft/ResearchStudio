@@ -324,6 +324,45 @@ def _resolve_arxiv_via_ss(doi: Optional[str], ss_id: Optional[str]) -> Optional[
     return None
 
 
+_ARXIV_URL = re.compile(r"arxiv\.org/(?:abs|pdf)/(\d{4}\.\d{4,5})(?:v\d+)?")
+
+
+def _resolve_arxiv_via_openalex(paper_meta: dict) -> Optional[str]:
+    """arXiv id of a paper from OpenAlex: the work's own locations when the record is an OpenAlex work,
+    else the exact-title match among a title search. None on any failure."""
+    def norm(t):
+        return re.sub(r"[\W_]+", " ", (t or "").lower()).strip()
+    def get(url):
+        req = urllib.request.Request(url, headers={"User-Agent": "idea-spark/1.0"})
+        with urllib.request.urlopen(req, timeout=20) as r:
+            return json.loads(r.read())
+    def arxiv_in(work):
+        for loc in work.get("locations") or []:
+            for u in (loc.get("landing_page_url") or "", loc.get("pdf_url") or ""):
+                m = _ARXIV_URL.search(u)
+                if m:
+                    return m.group(1)
+        return None
+    sel = "id,title,locations"
+    try:
+        if paper_meta.get("source") == "openalex" and paper_meta.get("source_id"):
+            hit = arxiv_in(get(f"https://api.openalex.org/works/{paper_meta['source_id']}?select={sel}"))
+            if hit:
+                return hit
+        title = paper_meta.get("title") or ""
+        if len(norm(title)) < 12:
+            return None
+        q = urllib.parse.urlencode({"filter": "title.search:" + re.sub(r"[,:|!()]", " ", title), "per_page": 10, "select": sel})
+        for w in get(f"https://api.openalex.org/works?{q}").get("results") or []:
+            if norm(w.get("title")) == norm(title):
+                hit = arxiv_in(w)
+                if hit:
+                    return hit
+    except Exception:
+        return None
+    return None
+
+
 def _resolve_oa_pdf_via_ss(doi: str) -> Optional[str]:
     """Ask Semantic Scholar's paper-lookup endpoint (by DOI) for an open-access
     PDF url. Same throttle/retry discipline as _resolve_arxiv_via_ss. Returns
@@ -384,6 +423,11 @@ def _extract_arxiv_id(paper_meta: dict) -> Optional[str]:
         doi = paper_meta.get("doi")
         ss_id = paper_meta.get("source_id") if paper_meta.get("source") == "semanticscholar" else None
         arxiv_id = _resolve_arxiv_via_ss(doi, ss_id)
+    if not arxiv_id:
+        # Same lookup through OpenAlex, which lists a work's arXiv copy among its locations: the S2 route
+        # above is the one most often rate-limited or refusing a key (observed: GiGPO's NeurIPS record from
+        # OpenAlex carried only a DOI, S2 answered 429/403, and the method text was never fetched).
+        arxiv_id = _resolve_arxiv_via_openalex(paper_meta)
     if arxiv_id:
         # Strip 'v\d+' suffix for canonical ID
         arxiv_id = re.sub(r"v\d+$", "", str(arxiv_id))

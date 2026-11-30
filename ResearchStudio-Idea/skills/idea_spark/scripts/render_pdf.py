@@ -526,6 +526,8 @@ def delivery_sections(d, register, lang):
               'Research proposal — not experimentally validated. Pipeline checks do not prove novelty or mathematical correctness.')
     if str(d.get('proposal_status') or '').startswith('FAILED VALIDATION'):
         status = (status[0], str(d['proposal_status']) + '\n\n' + '\n\n'.join('- ' + x for x in (d.get('validation_failures') or [])))
+    if d.get('retrieval_coverage'):
+        status = (status[0], status[1] + '\n\n' + ('检索不完整：' if zh else 'Retrieval was incomplete: ') + ' | '.join(d['retrieval_coverage']))
     technical = [
         ('主要贡献' if zh else 'Main contribution', 'plain_core_claim', d.get('core_claim') or d.get('hook', '')),
         ('最小证伪设计' if zh else 'Minimal falsification', 'plain_falsification', d.get('falsification_prediction', '')),
@@ -533,6 +535,15 @@ def delivery_sections(d, register, lang):
         ('未解决事项' if zh else 'Open questions', 'plain_open_questions', unresolved),
     ]
     out = [status]
+    if not plain and d.get('prior_method_grounding'):
+        # What the audit found when it read the cited papers back: which members of each claim hold.
+        lines = []
+        for g in d['prior_method_grounding']:
+            parts = [f"holds: {', '.join(g.get('holds') or []) or 'none'}"]
+            if g.get('fails'): parts.append(f"does not hold: {', '.join(g['fails'])}")
+            if g.get('not_in_fulltext'): parts.append(f"not decided by the available text: {', '.join(g['not_in_fulltext'])}")
+            lines.append(f"- {g.get('claim_id')}: {g.get('claim')} — " + '; '.join(parts))
+        out.append(('前人方法刻画的核对' if zh else 'Grounding of claims about prior methods', '\n'.join(lines)))
     for title, key, fallback in technical:
         if plain:
             v = d.get(key + '_' + lang)

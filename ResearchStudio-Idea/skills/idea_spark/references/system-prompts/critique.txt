@@ -87,9 +87,20 @@ Output (JSON):
   "verdict_layer": "<'hard_floor' if a hard-floor rule triggered abandon; 'soft_judgment' otherwise>",
   "verdict_rationale": "<2-3 sentences citing specific check findings (blocking_findings_disposition[N].finding_ref and basis / paper_pointed_threat.subsumption_argument / falsification_structure_check.reasoning). 'Looks fine overall' is a process error.>",
 
+  "prior_method_grounding": [
+    {"claim_id": "<C# from the candidate's prior_method_claims; for a claim you found that the candidate did not declare, the next free C# and declared:false>",
+     "declared": true,
+     "rows": [{"paper_id": "<a listed method>", "predicate": "<one of the claim's predicates, verbatim>",
+               "status": "holds | fails | not_in_fulltext",
+               "quote": "<VERBATIM sentence(s) from that paper's .md that decide the cell; empty for not_in_fulltext>",
+               "note": "<one line: why the quote decides it — e.g. 'Eq. 8 adds an executability signal g_t the verifier never produced' — or where the text stops — e.g. 'sign convention deferred to Appendix D'>"}],
+     "verdict": "supported | narrow | unsupported"}
+  ],
+
   "revision_targets": [
     {
       "target_id": "<R1, R2, ... unique and stable within this report>",
+      "claim_ref": "<C# when this target narrows or restates a prior-method claim; omit otherwise>",
       "scope": "tactical | sub_pattern | falsification",
       "field": "<for tactical: which Phase 2.2 candidate field; for sub_pattern: which gap_closure[] entry's sub_pattern needs swapping (cite gap verbatim); for falsification: always 'falsification_prediction'>",
       "issue": "<which check or finding triggered>",
@@ -97,6 +108,23 @@ Output (JSON):
     }
   ]
 }
+
+Prior-method grounding (mandatory when the candidate declares prior_method_claims; empty list otherwise).
+The candidate's internal logic can be sound while its account of the cited work is false; nothing else in
+this audit reads the cited papers back. For every declared claim, every listed method and every predicate,
+write one row from THAT paper's text (phase0/fulltext/<id>.md, listed in phase3_critique/grounding_sources.json):
+`holds` with the quote that establishes it; `fails` with the quote that shows the method does something else
+(a learned critic, an extra reward signal, extra rollouts, a stated counter-property); `not_in_fulltext` with a
+note when the text you have does not decide it. A property the paper never states is not established by its
+absence — mark it not_in_fulltext unless its equations decide it, and then quote the equation's sentence.
+Quotes are matched against the paper's text by the program (case, spacing and punctuation ignored). Also scan
+hook, gap_closure and differentiation_from_lit for claims about named methods the candidate did NOT declare,
+and ground those as declared:false. Verdict per claim: supported when every member holds every predicate;
+narrow when some members hold; unsupported when fewer than two members of a family (or the single method)
+hold. A claim that is not supported needs a revision target with claim_ref (narrow the claim to the holding
+members, in prior_method_claims and in every field that states it, or restate the predicate) — or the
+verdict is abandon when the candidate's gap exists only under the claim. Advance is not available while a
+claim is unsupported or narrow.
 
 Verdict logic (two-layer: hard floor + soft judgment):
 

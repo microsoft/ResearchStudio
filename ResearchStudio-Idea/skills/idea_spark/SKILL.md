@@ -114,6 +114,11 @@ re-reviewing the experiment plan. Start the run with `IDEASPARK_DEPTH=experiment
 when the reader will run the minimal experiment. In both depths candidates state named variables, not
 constants; choosing values is the experimenter's job and is never a blocking finding.
 
+Two checks guard the corpus the idea stands on. Claims about what named prior methods do are declared
+by the generator, their papers' method text is fetched, and the audit grounds each method x predicate
+with a quote the program verifies; a family that does not hold is narrowed. Retrieval channels that
+returned nothing are recorded, passed to Phase 1 and the audit, and shown on the detail card.
+
 Three run outcomes: a card; a card marked FAILED VALIDATION (the validation ended in failure and
 the last candidate is printed with a Status line naming the stage and reason; `IDEASPARK_FAILED_CARD=off`
 restores the old refusal, which leaves `phase_3_failed.md` or `needs_work.json` instead); or

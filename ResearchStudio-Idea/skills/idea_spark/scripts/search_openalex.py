@@ -124,9 +124,9 @@ def search(query: str, since_date: str, until_date: str | None = None,
     if until_date:
         filter_parts.append(f'to_publication_date:{until_date}')
     if published_only:
-        # Exclude preprints (posted-content), keep journal articles, conference proceedings, book chapters.
-        # OpenAlex `type` field uses Crossref types; `posted-content` covers arxiv / SSRN / preprint servers.
-        filter_parts.append('type:!posted-content')
+        # Exclude preprints, keep journal articles, conference proceedings, book chapters.
+        # OpenAlex types preprints (arXiv, SSRN, preprint servers) as `preprint`.
+        filter_parts.append('type:!preprint')   # OpenAlex rejects 'posted-content' (a Crossref label) since 2026: HTTP 400 on every query
     data = _api_get({
         'search': query,
         'filter': ','.join(filter_parts),
@@ -148,7 +148,7 @@ def search_semantic(query: str, start_year: int, end_year: int,
     advantage' → group-decision-theory papers)."""
     filter_parts = [f'publication_year:{start_year}-{end_year}']
     if published_only:
-        filter_parts.append('type:!posted-content')
+        filter_parts.append('type:!preprint')   # OpenAlex rejects 'posted-content' (a Crossref label) since 2026: HTTP 400 on every query
     data = _api_get({
         'search.semantic': query,
         'filter': ','.join(filter_parts),
@@ -165,7 +165,7 @@ def main():
     ap.add_argument('--queries', required=True)
     ap.add_argument('--window-months', type=int, default=24, help='Window-max in months')
     ap.add_argument('--window-min-months', type=int, default=0, help='Window-min in months (excludes the most recent N months)')
-    ap.add_argument('--published-only', action='store_true', help='Filter out preprints (type:!posted-content); keep only journal/conference/proceedings papers')
+    ap.add_argument('--published-only', action='store_true', help='Filter out preprints (type:!preprint); keep only journal/conference/proceedings papers')
     ap.add_argument('--as-of', default='', help='YYYY-MM-DD: backdate the window reference date (for forward-prediction evals); default = real now')
     ap.add_argument('--max-per-query', type=int, default=50)
     ap.add_argument('--max-results', type=int, default=0, help='Final cap on output (0 = no cap; if set, take top by relevance)')
@@ -193,13 +193,14 @@ def main():
         if (args.window_min_months > 0 or args.as_of) else None
 
     per_query = []
+    _failed = []
     for q in queries:
         try:
             hits = search(q, since, until_date=until, published_only=args.published_only,
                           max_results=args.max_per_query)
         except Exception as e:
             print(f'  openalex {q!r} failed: {e}', file=sys.stderr)
-            per_query.append([])
+            per_query.append([]); _failed.append(f'{q!r}: {e}')
             continue
         per_query.append(hits)
         time.sleep(0.1)  # generous-but-considerate
@@ -261,6 +262,8 @@ def main():
               f'(anchor fields: {sorted(anchor_fields) or "none"})', file=sys.stderr)
 
     Path(args.out).write_text(json.dumps(merged, ensure_ascii=False, indent=1))
+    from scripts.coverage import write_status
+    write_status(args.out, len(queries), _failed, booster_records=n_added if 'n_added' in locals() else 0)
     print(f'wrote {args.out} with {len(merged)} unique papers', file=sys.stderr)
 
 
