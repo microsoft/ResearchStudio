@@ -9,7 +9,7 @@ import sys
 import uuid
 from pathlib import Path
 from scripts.quality_contract import *
-from scripts.quality_flow import (P1, SEL, GEN, COH, REFINED, CRIT, REV, FINAL, POST, REPAIRED_CAND, REPAIR, ROUNDS, BLOCKING, COST_REVISED, cost_path, FAILED_CARD, P4_FINDINGS, REVISION_BASE,
+from scripts.quality_flow import (P1, SEL, GEN, COH, REFINED, CRIT, REV, FINAL, POST, REPAIRED_CAND, REPAIR, ROUNDS, BLOCKING, COST_REVISED, cost_path, FAILED_CARD, P4_FINDINGS, REVISION_BASE, GROUNDING_SOURCES,
     SKEL, TECH, IMPL, REPAIRED, TECH_REVIEW, COST, EXP, FIDELITY, authoritative_candidate,
     failure_fingerprint, late_flow)
 
@@ -243,6 +243,15 @@ def materialize(d, root, operation, findings_json=None):
         cp = cost_path(d)
         out = finalize_expansion(read(d / ti), read(d / 'phase4/work/derive_map.json'), read(d / cp), read(d / IMPL),
                                  read(d / 'phase4/work/technical_repairs.json', {}) if repaired else None)
+        if receipt_valid(d, 'critique'):
+            gs = grounding_summary(read(d / CRIT), read(d / authoritative_candidate(d)))
+            if gs:
+                out['prior_method_grounding'] = gs
+        from scripts.coverage import one_line
+        gaps = [s for s in (one_line(read(d / 'phase0/retrieval_coverage.json', None)),
+                            one_line(read(d / 'phase3_collision/collision_coverage.json', None))) if s]
+        if gaps:
+            out['retrieval_coverage'] = gaps
         rec = read(d / FAILED_CARD, {})
         if rec:
             out['proposal_status'] = 'FAILED VALIDATION (' + str(rec.get('stage')) + ') — ' + str(rec.get('reason', ''))[:600]
@@ -323,6 +332,26 @@ def materialize(d, root, operation, findings_json=None):
                           **({'authorized_by': 'technical_review'} if carried else {})})
         marker.touch()
         return
+    elif operation == 'grounding_sources':
+        # Every paper the candidate's prior-method claims range over gets its method text before the audit
+        # grounds the claims: the deep-read pool was picked by relevance before anyone knew which papers the
+        # claims would name (observed: three of five members only read because the user topped them up by hand).
+        canonical = authoritative_candidate(d)
+        ids = claim_paper_ids(read(d / canonical))
+        papers = {}
+        for pid in ids:
+            entry = (read(d / 'phase0/fulltext_cache.json', {}) or {}).get(pid) or {}
+            status = 'cached'
+            if not str(entry.get('method') or '').strip() or entry.get('source_used') == 'failed':
+                _fetch_method_text(d, root, pid)
+                entry = (read(d / 'phase0/fulltext_cache.json', {}) or {}).get(pid) or {}
+                status = 'fetched' if str(entry.get('method') or '').strip() and entry.get('source_used') != 'failed' else 'not_available'
+            fname = re.sub(r'[^A-Za-z0-9._-]', '_', pid) + '.md'
+            papers[pid] = {'status': status, 'method_chars': len(str(entry.get('method') or '')),
+                           'file': f'phase0/fulltext/{fname}' if status != 'not_available' and (d / 'phase0/fulltext' / fname).exists() else None}
+        atomic_json(d / GROUNDING_SOURCES, {'contract_version': VERSION, 'papers': papers})
+        stage = 'grounding_sources'; inputs = [canonical] + (['phase0/fulltext_cache.json'] if (d / 'phase0/fulltext_cache.json').exists() else [])
+        outputs = [GROUNDING_SOURCES]
     elif operation == 'object_abandon':
         object_abandon(d); return
     elif operation == 'consistency_patch':
@@ -388,6 +417,16 @@ def materialize(d, root, operation, findings_json=None):
         raise ValueError('Unknown materialization operation')
     # Inputs and outputs only — never the scripts' own hashes (see module note on receipts).
     deterministic_receipt(d, stage, [d / p for p in inputs], outputs)
+
+
+def _fetch_method_text(d, root, pid):
+    """Top up one paper's intro+method into the run's full-text cache (network; failures are recorded by
+    the caller as not_available, never raised)."""
+    try:
+        subprocess.run([sys.executable, str(root / 'scripts/run.py'), 'phase1_fulltext_topup',
+                        '--out', str(d / 'phase0'), '--paper-id', pid], timeout=600)
+    except (subprocess.SubprocessError, OSError):
+        pass
 
 
 def collision(d, root, candidate, post=False):

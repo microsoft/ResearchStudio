@@ -9,6 +9,7 @@ import os
 import shlex
 from pathlib import Path
 from scripts.quality_contract import (CARDS, VERSION, read, digest, fingerprint, object_level_survivors, run_depth,
+    claim_paper_ids, grounding_findings,
     input_hashes, has_contract, receipt_valid, stage_dir, change_scope, selection_findings,
     review_findings, implementability_findings, cost_findings, coherence_findings, critique_findings, candidate_findings, finding,
     implementation_points, prune_findings, disposition_findings, resolve_finding_ref, repair_findings, claim_texts)
@@ -42,6 +43,7 @@ ROUNDS = 'phase2_coherence/repair_rounds.json'
 BLOCKING = 'phase2_coherence/blocking_findings.json'
 FAILED_CARD = 'phase4/work/failed_card.json'
 P4_FINDINGS = 'phase3_revise/post_revision_findings.json'
+GROUNDING_SOURCES = 'phase3_critique/grounding_sources.json'   # method text for every paper a prior-method claim names
 REVISION_BASE = 'phase3_revise/revision_base.json'      # the last accepted text; a re-revision patches THIS
 
 
@@ -232,6 +234,10 @@ def late_flow(d, root, failed=False):
                'selection; it names the exact rule that failed. Resolve it — do not relabel it.'
                if len(gen_inputs) == 5 else ''))
     p2['inputs'] += [str(root / 'references/ideation-patterns'), str(root / 'references/ideation-sub-patterns')]
+    if (d / 'phase0/fulltext/index.json').exists():
+        p2['inputs'].append(str(d / 'phase0/fulltext/index.json'))
+        p2['notes'] += (' phase0/fulltext/index.json indexes the deep-read papers (one .md per paper): before you write '
+                        'prior_method_claims, read the method text of every paper a claim names.')
     if (d / 'context/cross_run.json').exists():
         p2['inputs'].append(str(d / 'context/cross_run.json'))
     a = pending(d, root, p2)
@@ -289,6 +295,9 @@ def late_flow(d, root, failed=False):
     if not receipt_valid(d, 'collision'):
         return action('RETRIEVAL_REQUIRED', 'Run existing dual-channel collision retrieval', 'bash',
                       run=[command(root, 'quality_collision', dir=d, candidate=canonical)])
+    if claim_paper_ids(read(d / canonical)) and not receipt_valid(d, 'grounding_sources'):
+        return action('GROUND_SOURCES', 'Fetch the method text of every paper the candidate\'s prior-method claims name', 'bash',
+                      run=[command(root, 'quality_materialize', dir=d, operation='grounding_sources')])
     cr = spec(d, root, 'critique', [canonical, SEL, P1, 'phase0/lit_table.md',
               'phase3_collision/collision_hits.json', 'phase2_coherence/blocking_findings.json'],
               [CRIT], ['critique.txt'],
@@ -301,12 +310,24 @@ def late_flow(d, root, failed=False):
                         'previous report (a contract violation, not a scientific point); produce the report again '
                         'with exactly that fixed.')
     if (d / ROUNDS).exists(): cr['inputs'].append(str(d / ROUNDS))   # what the repair rounds tried and how it went
+    if claim_paper_ids(read(d / canonical)):
+        cr['inputs'].append(str(d / GROUNDING_SOURCES))
+        cr['inputs'] += [str(d / p['file']) for p in read(d / GROUNDING_SOURCES, {}).get('papers', {}).values() if p.get('file')]
+        cr['notes'] += (' The candidate declares prior_method_claims: fill prior_method_grounding for every claim, every listed '
+                        'method and every predicate, quoting VERBATIM from that paper\'s .md (listed in '
+                        'phase3_critique/grounding_sources.json); not_in_fulltext with a note where the text does not decide it. '
+                        'Quotes are checked against the paper\'s text by the program.')
+    if (d / 'phase3_collision/collision_coverage.json').exists():
+        cr['inputs'].append(str(d / 'phase3_collision/collision_coverage.json'))
+        cr['notes'] += (' phase3_collision/collision_coverage.json lists the connector channels that returned nothing: '
+                        'a channel that was down is not evidence that prior work is absent; say which threat search it weakens.')
     a = pending(d, root, cr)
     if a: return a
     critique = read(d / CRIT)
     from scripts.validators import validate_threat_grounding
     bf = read(d / 'phase2_coherence/blocking_findings.json', {}).get('findings', [])
-    fs = critique_findings(critique) + disposition_findings(critique, bf) + validate_threat_grounding(d / CRIT)
+    fs = (critique_findings(critique) + disposition_findings(critique, bf) + validate_threat_grounding(d / CRIT)
+          + grounding_findings(critique, read(d / canonical), d))
     if any(f['severity'] == 'fail' for f in fs) and not (d / '.critique_retry_used').exists():
         # Same bounded pattern as REGENERATE: a report that breaks the audit contract is re-run once
         # with the validator's findings as input; the second violation is terminal.

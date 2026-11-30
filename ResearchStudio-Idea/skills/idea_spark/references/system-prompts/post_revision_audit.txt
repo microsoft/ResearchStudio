@@ -45,6 +45,11 @@ Output payload:
                          "old": "<exact substring of the CURRENT field, occurring once>", "new": "<the corrected clause>",
                          "why": "<which other field it now agrees with>"} ]
 }
+Prior-method claims: when the critique's prior_method_grounding shows a claim that does not hold for every
+member, check that the revised candidate states it only over the holding members (or with a predicate true
+of them) in EVERY field that states it; a field still asserting the old family is a target_resolution fail
+(or a consistency_patch entry when it is one clause).
+
 consistency_patch: when the ONLY things keeping this review from pass are field-level inconsistencies
 left by the patch (a number, name or clause still stating the superseded value in another field), fix
 them here — at most 8 exact-substring replacements, each a clause, never a mechanism change, never

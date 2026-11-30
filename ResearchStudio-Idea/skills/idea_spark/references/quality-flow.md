@@ -225,6 +225,33 @@ questions. Idea-depth stage notes are appended by `spec()` so experiment-depth r
 `experiment` adds the executed implementability trace, the bounded technical repair, the technical
 review and the falsification-revision route, for a reader who will run the minimal experiment.
 
+## Grounding claims about prior methods
+
+A candidate can be internally sound and still rest on a false account of the work it cites; the coherence
+trace executes the candidate's own rules and the threat search asks whether prior work subsumes the idea,
+and neither reads the cited papers' method sections back. Generation therefore declares
+`prior_method_claims` (claim id, claim, scope family|single, class-membership predicates, the methods with
+their corpus paper_ids); the record step refuses a missing field, an unknown paper_id, or a family with
+fewer than two members. Before the audit, `quality_materialize --operation grounding_sources` tops up the
+intro+method text of every paper the claims name (`phase1_fulltext_topup`; no LLM call) and lists them in
+`phase3_critique/grounding_sources.json`. The audit fills `prior_method_grounding`: one row per method x
+predicate, `holds` / `fails` with a verbatim quote from that paper's text, or `not_in_fulltext` with a note,
+plus any undeclared claim it finds. `grounding_findings` checks coverage, matches every quote against the
+paper's cached text (case, spacing and punctuation ignored, at least 20 characters), recomputes which
+members hold, and requires a revision target with `claim_ref` (or an abandon) for every claim whose
+members do not all hold; a violation re-runs the audit once. At record time a revision may not keep a
+member the grounding refuted in a claim with unchanged predicates. The detail card lists, per claim, which
+members hold, which do not, and which the available text does not decide.
+
+## Retrieval coverage
+
+Every Phase 0 connector job and every collision channel records its outcome (`ok`, `zero`, `failed`,
+`unavailable`) in `phase0/retrieval_coverage.json` and `phase3_collision/collision_coverage.json`;
+`.connectors_degraded` lists every job that returned nothing. `.lit_grounding_mode` is `partial` when a
+time window that had an enabled job ended with no records at all. Phase 1 reads the coverage file and
+fills `retrieval_gaps`; the audit reads the collision coverage so a channel that was down is not read as
+an absence of prior work; the detail card states what was missing.
+
 ## Re-revision base
 
 The first revision transaction patches the canonical candidate. A RE-revision (`revision_retry`, or the

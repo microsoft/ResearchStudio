@@ -2,7 +2,7 @@ You are running Phase 1 — Bottleneck Identification — of IdeaSpark.
 
 ENTRY ASSERTION (run first, halt if it fails):
 
-1. Read `$RUN_DIR/phase0/.lit_grounding_mode`. If file missing → stop with `error: phase_0_bypassed`. If contents is `connector_failure` → stop with `error: no_connector_available`. If `webfallback` → continue but propagate the mode flag to downstream phases (idea card will surface a per-row warning in lit_appendix). If `real` → continue.
+1. Read `$RUN_DIR/phase0/.lit_grounding_mode`. If file missing → stop with `error: phase_0_bypassed`. If contents is `connector_failure` → stop with `error: no_connector_available`. If `webfallback` → continue but propagate the mode flag to downstream phases (idea card will surface a per-row warning in lit_appendix). If `partial` → continue: at least one retrieval window came back empty. If `real` → continue. In every mode read `$RUN_DIR/phase0/retrieval_coverage.json` when it exists: it lists, per time window, which connector jobs returned records and which returned nothing (throttled, failed or unavailable). Fill `retrieval_gaps` from it (below) — a gap you cannot see evidence for because a channel was down is not evidence that the gap is open.
 
 2. Verify `$RUN_DIR/phase0/lit_table.md` exists with columns `paper_id | year_month | venue | title | ideation pattern tags | bottleneck this paper targets | open issue / unresolved gap | resolves_problem | retrieved_via`. Missing file or schema → stop with `error: lit_table_schema_violation`.
 
@@ -137,6 +137,8 @@ Output (JSON):
     "saturation_threshold_untested_count": 1,
     "notes": "<one sentence: the most-used pattern in this domain and what limitation closest_adjacent papers using it tend to share, OR 'no shared limitation visible' if patterns/stopping points are diverse>"
   },
+
+  "retrieval_gaps": ["<one entry per window or channel retrieval_coverage.json lists as missing or empty: which one, and which part of this diagnosis therefore rests on a thinner corpus (e.g. 'no 6-24 month published papers from Semantic Scholar: the claim that no peer-reviewed method addresses X is weaker than it reads')>"],   // [] when coverage was complete
 
   "state": "proceed | do_not_generate",
 

@@ -176,7 +176,186 @@ def assemble_parts(sd, req):
     atomic_json(sd / 'result.json', {'contract_version': VERSION, 'request_id': req['request_id'], 'artifacts': merged})
 
 
-def record_findings(run, stage, payloads):
+# ---------------------------------------------------------------- prior-method claims and their grounding
+# A candidate can be internally sound and still rest on a false account of the work it cites. Observed: a
+# card passed every gate while its core claim ranged over five "step-credit maps that conserve mass and
+# preserve sign"; the five papers' own method sections showed one member. The generator DECLARES every claim
+# about what named prior methods do (`prior_method_claims`), the flow fetches those papers' method text, the
+# audit GROUNDS each method x predicate cell with a verbatim quote, and the program checks the quotes.
+
+QUOTE_MIN_CHARS = 20                       # normalised alphanumerics; shorter quotes decide nothing
+GROUNDING_STATUSES = ('holds', 'fails', 'not_in_fulltext')
+
+
+def _norm_text(s) -> str:
+    """Case, whitespace and punctuation-insensitive form used to match a quote against a paper's text."""
+    return re.sub(r'[\W_]+', '', str(s or '').lower())
+
+
+def prior_claims(candidate) -> list:
+    v = (candidate or {}).get('prior_method_claims')
+    return [c for c in v if isinstance(c, dict)] if isinstance(v, list) else []
+
+
+def claim_paper_ids(candidate) -> list:
+    return sorted({str(m.get('paper_id')) for c in prior_claims(candidate) for m in c.get('methods') or []
+                   if isinstance(m, dict) and m.get('paper_id')})
+
+
+def known_paper_ids(run) -> set:
+    run = Path(run); ids = set()
+    lit = read(run / 'phase0/lit_results.json', [])
+    for p in (lit.get('papers') if isinstance(lit, dict) else lit) or []:
+        if isinstance(p, dict) and (p.get('paper_id') or p.get('id')):
+            ids.add(str(p.get('paper_id') or p.get('id')))
+    ids |= set((read(run / 'phase0/fulltext_cache.json', {}) or {}).keys())
+    return ids
+
+
+def claims_shape_findings(candidate, known_ids) -> list:
+    """Generation-time contract for `prior_method_claims` (record time, so the fix is a field edit)."""
+    v = (candidate or {}).get('prior_method_claims')
+    if v is None:
+        return [finding('prior_method_claims', 'prior_method_claims is missing: list every claim the candidate makes about '
+                        'what named prior methods do or share ([] when it rests on none).')]
+    if not isinstance(v, list):
+        return [finding('prior_method_claims', 'prior_method_claims must be a list')]
+    out, seen = [], set()
+    for i, c in enumerate(v):
+        if not isinstance(c, dict):
+            out.append(finding('prior_method_claims', f'prior_method_claims[{i}] must be an object')); continue
+        cid = str(c.get('claim_id') or '')
+        if not re.fullmatch(r'C\d+', cid) or cid in seen:
+            out.append(finding('prior_method_claims', f'prior_method_claims[{i}]: claim_id must be a unique C1, C2, ...'))
+        seen.add(cid)
+        preds = c.get('predicates')
+        if not str(c.get('claim') or '').strip() or not isinstance(preds, list) or not preds or not all(str(p).strip() for p in preds):
+            out.append(finding('prior_method_claims', f'{cid}: needs the claim text and a non-empty list of checkable predicates'))
+        methods = [m for m in c.get('methods') or [] if isinstance(m, dict)]
+        if not methods:
+            out.append(finding('prior_method_claims', f'{cid}: list the methods the claim ranges over'))
+        if c.get('scope') == 'family' and len(methods) < 2:
+            out.append(finding('prior_method_claims', f'{cid}: a family claim lists every member (at least two)'))
+        unknown = [str(m.get('paper_id')) for m in methods if str(m.get('paper_id')) not in known_ids]
+        if unknown:
+            out.append(finding('prior_method_claims', f'{cid}: paper_id not in this run\'s corpus: {", ".join(unknown[:4])} '
+                               '(use the paper_id exactly as phase0/lit_table.md lists it)'))
+    return out
+
+
+def paper_texts(run) -> dict:
+    """Normalised intro+method text per paper_id, from the full-text cache."""
+    cache = read(Path(run) / 'phase0/fulltext_cache.json', {}) or {}
+    return {pid: _norm_text((e or {}).get('intro', '') + ' ' + (e or {}).get('method', ''))
+            for pid, e in cache.items() if isinstance(e, dict)}
+
+
+def _cells(entry, claim):
+    methods = [str(m.get('paper_id')) for m in (claim or {}).get('methods') or [] if isinstance(m, dict)]
+    preds = [str(p) for p in (claim or {}).get('predicates') or []]
+    rows = [r for r in entry.get('rows') or [] if isinstance(r, dict)]
+    if not claim:                                        # an undeclared claim the audit found: its own rows define it
+        methods = sorted({str(r.get('paper_id')) for r in rows}); preds = sorted({str(r.get('predicate')) for r in rows})
+    return methods, preds, rows
+
+
+def grounding_status(entry, claim):
+    """(methods, holding): the members whose every predicate is grounded as `holds`."""
+    methods, preds, rows = _cells(entry, claim)
+    holding = [m for m in methods if preds and all(
+        any(str(r.get('paper_id')) == m and _norm_text(r.get('predicate')) == _norm_text(p) and r.get('status') == 'holds' for r in rows)
+        for p in preds)]
+    return methods, holding
+
+
+def grounding_findings(critique, candidate, run) -> list:
+    """The audit's grounding of every declared claim, checked: complete, quoted from the paper's own text,
+    and routed — a claim whose members do not all hold needs a revision target naming it, or an abandon."""
+    claims = {str(c.get('claim_id')): c for c in prior_claims(candidate)}
+    g = critique.get('prior_method_grounding')
+    if not claims and not g:
+        return []
+    if not isinstance(g, list):
+        return [finding('grounding_contract', 'prior_method_grounding must be a list covering every declared claim')]
+    entries = {str(e.get('claim_id')): e for e in g if isinstance(e, dict)}
+    out = [finding('grounding_contract', f'{cid}: declared claim has no grounding entry') for cid in claims if cid not in entries]
+    texts = paper_texts(run)
+    refs = {str(t.get('claim_ref')) for t in critique.get('revision_targets') or [] if isinstance(t, dict) and t.get('claim_ref')}
+    verdict = critique.get('verdict')
+    for cid, e in entries.items():
+        claim = claims.get(cid)
+        methods, preds, rows = _cells(e, claim)
+        for m in methods:
+            for p in preds:
+                if not any(str(r.get('paper_id')) == m and _norm_text(r.get('predicate')) == _norm_text(p) for r in rows):
+                    out.append(finding('grounding_contract', f'{cid}: no row for {m} x "{p[:60]}"'))
+        for r in rows:
+            st, pid, q = r.get('status'), str(r.get('paper_id')), _norm_text(r.get('quote'))
+            if st not in GROUNDING_STATUSES:
+                out.append(finding('grounding_contract', f'{cid}/{pid}: status must be one of {", ".join(GROUNDING_STATUSES)}')); continue
+            if st == 'not_in_fulltext':
+                if not str(r.get('note') or '').strip():
+                    out.append(finding('grounding_contract', f'{cid}/{pid}: not_in_fulltext needs a note saying where the text stops'))
+                continue
+            if pid not in texts or not texts[pid]:
+                out.append(finding('grounding_contract', f'{cid}/{pid}: "{st}" needs the paper\'s text, which this run does not have; '
+                                   'use not_in_fulltext'))
+            elif len(q) < QUOTE_MIN_CHARS or q not in texts[pid]:
+                out.append(finding('grounding_contract', f'{cid}/{pid}: the quote for "{str(r.get("predicate"))[:50]}" is not in '
+                                   'that paper\'s intro/method text verbatim (phase0/fulltext/<id>.md)'))
+        methods, holding = grounding_status(e, claim)
+        if set(holding) != set(methods):
+            if e.get('verdict') == 'supported':
+                out.append(finding('grounding_contract', f'{cid}: marked supported, but only {len(holding)}/{len(methods)} members hold every predicate'))
+            if verdict == 'advance' or (verdict == 'revise' and cid not in refs):
+                out.append(finding('grounding_contract', f'{cid}: {len(holding)}/{len(methods)} members hold; the claim needs a '
+                                   'revision target with claim_ref ' + cid + ' (narrow it to the holding members or restate it), '
+                                   'or the verdict is abandon when the gap exists only under the claim'))
+    return out
+
+
+def claim_scope_findings(patch, base_candidate, critique) -> list:
+    """A revision may not keep a refuted member in a claim the audit grounded (record time)."""
+    after = prior_claims(base_candidate)
+    for op in (patch or {}).get('applied_revisions') or []:
+        if isinstance(op, dict) and op.get('field') == 'prior_method_claims' and op.get('op') == 'replace' \
+                and op.get('outcome') == 'applied' and isinstance(op.get('value'), list):
+            after = [c for c in op['value'] if isinstance(c, dict)]
+    grounded = {str(e.get('claim_id')): e for e in (critique or {}).get('prior_method_grounding') or [] if isinstance(e, dict)}
+    before = {str(c.get('claim_id')): c for c in prior_claims(base_candidate)}
+    out = []
+    for c in after:
+        cid = str(c.get('claim_id')); e = grounded.get(cid)
+        if not e or cid not in before:
+            continue
+        methods, holding = grounding_status(e, before[cid])
+        same_predicates = sorted(map(_norm_text, c.get('predicates') or [])) == sorted(map(_norm_text, before[cid].get('predicates') or []))
+        kept = [str(m.get('paper_id')) for m in c.get('methods') or [] if isinstance(m, dict)]
+        stray = [m for m in kept if m in methods and m not in holding]
+        if same_predicates and stray:
+            out.append(finding('prior_claim_scope', f'{cid} still ranges over {", ".join(stray[:4])}, whose grounding does not hold '
+                               '(phase3_critique prior_method_grounding): narrow prior_method_claims and every field that states the claim'))
+    return out
+
+
+def grounding_summary(critique, candidate) -> list:
+    """What the detail card says about each grounded claim."""
+    claims = {str(c.get('claim_id')): c for c in prior_claims(candidate)}
+    out = []
+    for e in (critique or {}).get('prior_method_grounding') or []:
+        if not isinstance(e, dict):
+            continue
+        cid = str(e.get('claim_id')); claim = claims.get(cid)
+        methods, holding = grounding_status(e, claim)
+        rows = [r for r in e.get('rows') or [] if isinstance(r, dict)]
+        fails = sorted({str(r.get('paper_id')) for r in rows if r.get('status') == 'fails'})
+        unknown = sorted({str(r.get('paper_id')) for r in rows if r.get('status') == 'not_in_fulltext'} - set(fails))
+        out.append({'claim_id': cid, 'claim': str((claim or e).get('claim', ''))[:400], 'holds': holding,
+                    'fails': fails, 'not_in_fulltext': unknown})
+    return out
+
+
+def record_findings(run, stage, payloads, req=None):
     """Rules the author can satisfy in the result itself. plain_derive: the Chinese word-order rule
     (a rule, not a request — checked before commit, so the fix is a field edit and not a re-render).
     generation: every Phase 1 collateral family is either queried by an alias term or named in
@@ -187,7 +366,15 @@ def record_findings(run, stage, payloads):
     if stage == 'plain_derive':
         for payload in payloads.values():
             out += [f for f in chinese_word_order_findings(payload) if f.get('severity') in ('warn', 'fail')]
+    if stage == 'revision' and req:
+        base = read(Path(req['inputs'][0]), {}) if req.get('inputs') else {}
+        crit = read(run / 'phase3_critique/phase3_critique_output.json', {})
+        for payload in payloads.values():
+            out += claim_scope_findings(payload, base, crit)
     if stage == 'generation':
+        for rel, payload in payloads.items():
+            if rel.endswith('phase2_generate_output.json'):
+                out += claims_shape_findings(payload, known_paper_ids(run))
         p1 = read(run / PHASE1, {})
         for rel, payload in payloads.items():
             if rel.endswith('phase2_generate_output.json') and p1:
@@ -222,7 +409,7 @@ def record(run, stage):
     for rel, payload in payloads.items():
         if not isinstance(payload, dict):
             raise ValueError(f'{rel}: expected JSON object')
-    fs = record_findings(run, stage, payloads)
+    fs = record_findings(run, stage, payloads, req)
     if fs:
         rej = read(sd / 'rejection.json', {})
         attempts = (rej.get('attempts', 0) if rej.get('request_id') == req['request_id'] else 0) + 1

@@ -174,16 +174,19 @@ def main():
     except Exception as e:
         print(f'openreview unavailable: {e}', file=sys.stderr)
         Path(args.out).write_text('[]')
+        from scripts.coverage import write_status
+        write_status(args.out, len(queries), [f'client: {e}'] * max(1, len(queries)))
         return
 
     per_query = []
+    _failed = []
     for q in queries:
         try:
             # Upper-bound (until) is enforced inside search() against each note's cdate.
             hits = search(client, q, since, venues=venues, max_results=args.max_per_query, until=until)
         except Exception as e:
             print(f'  openreview {q!r} failed: {e}', file=sys.stderr)
-            per_query.append([])
+            per_query.append([]); _failed.append(f'{q!r}: {e}')
             continue
         per_query.append(hits)
         time.sleep(1.0)
@@ -194,6 +197,8 @@ def main():
     merged = interleave_by_query(per_query, lambda h: h.get('title_norm'),
                                  args.max_results, queries=queries)
     Path(args.out).write_text(json.dumps(merged, ensure_ascii=False, indent=1))
+    from scripts.coverage import write_status
+    write_status(args.out, len(queries), _failed)
     print(f'wrote {args.out} with {len(merged)} unique papers', file=sys.stderr)
 
 

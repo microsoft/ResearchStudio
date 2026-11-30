@@ -184,13 +184,14 @@ def main():
         if (args.window_min_months > 0 or args.as_of) else None
 
     per_query = []
+    _failed = []
     for q in queries:
         try:
             hits = search(q, since_year, until_year=until_year,
                           published_only=args.published_only, max_results=args.max_per_query)
         except Exception as e:
             print(f'  semanticscholar {q!r} failed: {e}', file=sys.stderr)
-            per_query.append([])
+            per_query.append([]); _failed.append(f'{q!r}: {e}')
             continue
         per_query.append(hits)
         # Rate limit: 1 req/sec cumulative (introductory key tier); anonymous tier ~0.3/sec.
@@ -207,6 +208,8 @@ def main():
         print(f'  semanticscholar: {sum(len(p) for p in per_query)} hits across '
               f'{len(queries)} queries -> {len(merged)} kept (round-robin)', file=sys.stderr)
     Path(args.out).write_text(json.dumps(merged, ensure_ascii=False, indent=1))
+    from scripts.coverage import write_status
+    write_status(args.out, len(queries), _failed)
     print(f'wrote {args.out} with {len(merged)} unique papers', file=sys.stderr)
 
 

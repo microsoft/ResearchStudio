@@ -724,6 +724,8 @@ def cmd_phase0(args) -> int:
     # covering the SAME window absorbs its cap (<=2x, so one engine cannot balloon
     # the pool past what the partition can triage). See the dual-engine note below.
     dead_by_window: dict = {}
+    from scripts import coverage as _cov
+    cov_rows: list = []        # one row per job outcome -> phase0/retrieval_coverage.json
     for jobcfg in PHASE0_RETRIEVAL_JOBS:
         job = jobcfg['job']
         connector = jobcfg['connector']
@@ -742,6 +744,7 @@ def cmd_phase0(args) -> int:
             dead_by_window[_wkey] = []
         module_path = module_of.get(connector)
         if module_path is None:
+            cov_rows.append(_cov.row(job, connector, _wkey, _cov.UNAVAILABLE))
             continue           # connector unavailable; other jobs carry on
         out_path = out_dir / f'{job}_phase0.json'
         extra_args = list(jobcfg.get('extra_args', []))
@@ -800,6 +803,7 @@ def cmd_phase0(args) -> int:
                 print(f'  [{job}] retry succeeded ({n_rec} records)', file=sys.stderr)
 
         if not ok or n_rec == 0:
+            cov_rows.append(_cov.row(job, connector, _wkey, _cov.ZERO if ok else _cov.FAILED, out_path=out_path))
             if ok:      # ran cleanly but yielded nothing
                 zero_yield.append(job)
                 print(f'  [{job}] still 0 records after one retry (connector ran but '
@@ -809,6 +813,7 @@ def cmd_phase0(args) -> int:
             continue
 
         hits_files.append((out_path, connector))
+        cov_rows.append(_cov.row(job, connector, _wkey, _cov.OK, n_rec, out_path=out_path))
         if connector not in successes:
             successes.append(connector)
 
@@ -857,6 +862,9 @@ def cmd_phase0(args) -> int:
                     extra_args=_fextra, timeout=_ftimeout, as_of=as_of):
                 hits_files.append((_fout, _fallback['connector']))
                 dead_by_window[_wkey] = []
+                cov_rows.append(_cov.row(_fjob, _fallback['connector'], _wkey, _cov.OK, _cov.record_count(_fout), 'fallback', out_path=_fout))
+            else:
+                cov_rows.append(_cov.row(_fjob, _fallback['connector'], _wkey, _cov.FAILED, 0, 'fallback'))
             continue
         _own = pool_caps[_survivor['job']]
         _bonus = min(sum(c for _n, c in _dead), _own)
@@ -877,6 +885,9 @@ def cmd_phase0(args) -> int:
                 max_results=_own + _bonus, max_per_query=_survivor.get('max_per_query', 0),
                 extra_args=_sextra, timeout=_stimeout, as_of=as_of):
             dead_by_window[_wkey] = []
+            for _r in cov_rows:
+                if _r['job'] == _sjob and _r['role'] == 'primary':
+                    _r.update(_cov.row(_sjob, _r['connector'], _wkey, _cov.OK, _cov.record_count(_sout), 'compensated', out_path=_sout))
 
     if zero_yield:
         print(f'\nWARNING: {len(zero_yield)} retrieval job(s) returned 0 records: '
@@ -999,9 +1010,17 @@ def cmd_phase0(args) -> int:
     # `.connectors_used` and `.retrieved_at` were observability-only and have been removed;
     # the same info appears in Phase 0's stdout and is recoverable from the per-source JSON files'
     # mtime if needed for forensics.
-    (out_dir / '.lit_grounding_mode').write_text('real')
+    # The mode is `partial` when a window that had an enabled job ended with no records at all; every job
+    # that returned nothing is listed in retrieval_coverage.json and `.connectors_degraded` either way, and
+    # Phase 1 reads that file (observed: Semantic Scholar's 6-24 month window empty, mode still `real`,
+    # no marker, two candidate framings built on a corpus missing a channel nobody knew was missing).
+    _summary = _cov.summarize(cov_rows, 'phase0')
+    _cov.write(out_dir, 'retrieval_coverage.json', _summary)
+    (out_dir / '.lit_grounding_mode').write_text(_summary['mode'])
 
-    print(f'\n✅ Phase 0 complete. lit_grounding_mode = real')
+    print(f'\n✅ Phase 0 complete. lit_grounding_mode = {_summary["mode"]}')
+    if _cov.one_line(_summary):
+        print(f'   ⚠️  retrieval coverage: {_cov.one_line(_summary)}')
     print(f'   connectors used: {", ".join(successes)}')
     print(f'   retrieved at:    {now.isoformat()}')
     print(f'   outputs in:      {out_dir}')
@@ -1069,6 +1088,12 @@ def cmd_phase3_collision(args) -> int:
               'alias_terms[] to the candidate JSON (rubric: intent-recognition.md Collision mode) '
               'and re-run to close this blind spot.\n', file=sys.stderr)
 
+    from scripts import coverage as _cov
+    col_rows: list = []
+    for label, _mp, _e, _p in CONNECTORS:
+        if label not in [l for l, _ in available]:
+            col_rows.append(_cov.row(label, label, (0, COLLISION_WINDOW_MONTHS), _cov.UNAVAILABLE))
+
     def _run_channel(terms: list, window_months: int, suffix: str) -> list:
         queries_json = json.dumps([t for t in terms if t])
         files = []
@@ -1082,6 +1107,10 @@ def cmd_phase3_collision(args) -> int:
                                         f'{label}_{suffix}_{window_months}mo',
                                         timeout=timeout, as_of=as_of):
                 files.append(out_path)
+                n = _cov.record_count(out_path)
+                col_rows.append(_cov.row(f'{label}_{suffix}', label, (0, window_months), _cov.OK if n else _cov.ZERO, n, out_path=out_path))
+            else:
+                col_rows.append(_cov.row(f'{label}_{suffix}', label, (0, window_months), _cov.FAILED))
         return files
 
     sig_files = _run_channel(sig, COLLISION_WINDOW_MONTHS, 'collision')
@@ -1210,6 +1239,12 @@ def cmd_phase3_collision(args) -> int:
          'alias_terms': sorted(t for t in (alias or []) if t)},
         ensure_ascii=False, indent=1))
 
+    # Which connector returned nothing for which channel: the audit reads this so a channel that was down
+    # is not mistaken for an absence of prior work.
+    _csum = _cov.summarize(col_rows, 'phase3_collision')
+    _cov.write(out_dir, 'collision_coverage.json', _csum)
+    if _cov.one_line(_csum):
+        print(f'⚠️  collision coverage: {_cov.one_line(_csum)}', file=sys.stderr)
     (out_dir / '.lit_grounding_mode').write_text('real')
     print(f'✅ Phase 3.1 collision retrieval complete. {merged_out.name} has {len(json.loads(merged_out.read_text()))} hits. retrieved at: {now.isoformat()}')
     return 0
