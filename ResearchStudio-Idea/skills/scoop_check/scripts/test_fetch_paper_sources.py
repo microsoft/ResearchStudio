@@ -1,5 +1,6 @@
 """Functional source-handoff checks using a local HTTP fixture, no external API."""
 import hashlib
+import importlib.util
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -61,13 +62,13 @@ class SourceHandoffTest(unittest.TestCase):
             "source_url": self.url + "/publisher", "sha256": hashlib.sha256(TEXT).hexdigest(),
             "captured_at": "2026-10-26T08:48:14Z", "scope": "Figure artwork not captured"}}
 
-    def invoke(self, record=None, index=False):
+    def invoke(self, record=None, index=False, container="papers"):
         record = self.record() if record is None else record
         metadata = self.root / "paper.json"
         metadata.write_text(json.dumps(record), encoding="utf-8")
         args = [sys.executable, str(SCRIPT), self.url + "/publisher.pdf", "selected"]
         if index:
-            payload = {"papers": [{"doi": "10.9999/other", "title": "Wrong paper", "fulltext_text": {"url": self.url + "/wrong"}}, record]}
+            payload = {container: [{"doi": "10.9999/other", "title": "Wrong paper", "fulltext_text": {"url": self.url + "/wrong"}}, record]}
             Handler.routes["/index.json"] = (200, "application/json", json.dumps(payload).encode())
             args += ["--doi", DOI, "--source-index", self.url + "/index.json"]
         else:
@@ -86,10 +87,31 @@ class SourceHandoffTest(unittest.TestCase):
         self.assertEqual(Handler.calls, ["/publisher.pdf", "/article.txt"])
 
     def test_same_doi_index_join_ignores_other_papers(self):
-        result, receipt = self.invoke(index=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(receipt["identity_check"], "same_doi_and_title_in_front_matter")
-        self.assertNotIn("/wrong", Handler.calls)
+        for container in ["papers", "works"]:
+            with self.subTest(container=container):
+                result, receipt = self.invoke(index=True, container=container)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(receipt["identity_check"], "same_doi_and_title_in_front_matter")
+                self.assertNotIn("/wrong", Handler.calls)
+
+    @unittest.skipUnless(os.environ.get("RS_QUESTIONS_FIXTURE"), "Set RS_QUESTIONS_FIXTURE to replay the retained public Questions JSON bytes")
+    def test_captured_questions_bytes_preserve_exact_doi_and_ambiguity_checks(self):
+        raw = Path(os.environ["RS_QUESTIONS_FIXTURE"]).read_bytes()
+        self.assertEqual(hashlib.sha256(raw).hexdigest(), "29377ab92770cedbefef0b1ff4ffa430050753d1af5d78bd26a524582f1cb0a5")
+        payload = json.loads(raw)
+        spec = importlib.util.spec_from_file_location("captured_reader", SCRIPT)
+        reader = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(reader)
+        doi = "10.1016/j.medd.2026.100004"
+        record = reader.select_record(payload, doi)
+        self.assertEqual(record["title"], "Multimodal AI for cardiovascular care must learn when not to predict")
+        self.assertEqual(record["fulltext_text"]["doi"], doi)
+        with self.assertRaisesRegex(ValueError, "exactly one"):
+            reader.select_record(payload, "10.9999/not-in-capture")
+        with self.assertRaisesRegex(ValueError, "exactly one"):
+            reader.select_record({**payload, "works": [*payload["works"], record]}, doi)
+        with self.assertRaisesRegex(ValueError, "ambiguous"):
+            reader.select_record({**payload, "papers": [record]}, doi)
 
     def test_wrong_source_doi_is_rejected_before_fetch(self):
         record = self.record()

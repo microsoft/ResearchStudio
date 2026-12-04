@@ -112,7 +112,9 @@ def decode_source(body, content_type, kind):
 
 
 def select_record(payload, doi):
-    rows = payload.get("papers", [payload]) if isinstance(payload, dict) else payload
+    if isinstance(payload, dict) and "papers" in payload and "works" in payload:
+        raise ValueError("Source handoff has ambiguous papers and works containers")
+    rows = payload.get("papers", payload.get("works", [payload])) if isinstance(payload, dict) else payload
     if isinstance(rows, dict):
         rows = [dict(v, doi=k) for k, v in rows.items()]
     matches = [row for row in rows if isinstance(row, dict) and record_doi(row) == doi]
