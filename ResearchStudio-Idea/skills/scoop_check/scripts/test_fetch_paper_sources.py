@@ -46,6 +46,22 @@ class PDFIdentityTest(unittest.TestCase):
         matches = self.reader.front_matter_dois("DOI: " + doi + "\nAbstract")
         self.assertEqual([match["doi"] for match in matches], [doi])
 
+    def test_complete_suffix_punctuation_is_not_truncated_to_a_selected_prefix(self):
+        for suffix in ["+supplement", "?part=2", "&part=2", "%2Fsupplement", "=supplement", "<part>+supplement"]:
+            tokens = self.reader.front_matter_dois("DOI: " + DOI + suffix)
+            self.assertEqual([token["doi"] for token in tokens], [(DOI + suffix).lower()])
+            self.assertEqual(tokens[0]["display"], DOI + suffix)
+            self.assertFalse(any(token["doi"] == DOI for token in tokens))
+
+    def test_enclosing_punctuation_preserves_internal_doi_parentheses_and_offsets(self):
+        for doi in [DOI, "10.1234/(example).2026"]:
+            for opening, closing in [("(", ")"), ("[", "]"), ("<", ">"), ('"', '"'), ("'", "'")]:
+                text = "DOI: " + opening + doi + closing + ".\nAbstract"
+                tokens = self.reader.front_matter_dois(text)
+                self.assertEqual([token["doi"] for token in tokens], [doi])
+                self.assertEqual(tokens[0]["display"], doi)
+                self.assertEqual(text[tokens[0]["text_start"]:tokens[0]["text_end"]], doi)
+
     def test_pdf_physical_pages_preserve_an_empty_middle_page(self):
         text = "first\f\fthird\f"
         pages = self.reader.pdf_page_spans(text)
@@ -75,11 +91,31 @@ class PDFIdentityTest(unittest.TestCase):
         for page in pages:
             page.extract_text.assert_called_once_with(use_text_flow=True)
 
-    def invoke_pdf_text(self, text):
+    def test_pdfplumber_extraction_failure_attempts_pymupdf(self):
+        plumber, fitz = MagicMock(), MagicMock()
+        plumber.open.side_effect = ValueError("synthetic extraction failure")
+        page = MagicMock(); page.get_text.return_value = "Recovered original page"
+        fitz.open.return_value.__enter__.return_value.__iter__.return_value = iter([page])
+        with patch.object(self.reader.shutil, "which", return_value=None):
+            with patch.dict(sys.modules, {"pdfplumber": plumber, "fitz": fitz}):
+                self.assertEqual(self.reader.pdf_text(b"%PDF-synthetic"), "Recovered original page\f")
+        self.assertEqual(plumber.open.call_count, 1)
+        fitz.open.assert_called_once_with(stream=b"%PDF-synthetic", filetype="pdf")
+
+    def test_failed_python_extractors_keep_both_failure_reasons(self):
+        plumber, fitz = MagicMock(), MagicMock()
+        plumber.open.side_effect = ValueError("first extractor failed")
+        fitz.open.side_effect = RuntimeError("second extractor failed")
+        with patch.object(self.reader.shutil, "which", return_value=None):
+            with patch.dict(sys.modules, {"pdfplumber": plumber, "fitz": fitz}):
+                with self.assertRaisesRegex(ValueError, "first extractor failed.*second extractor failed"):
+                    self.reader.pdf_text(b"%PDF-synthetic")
+
+    def invoke_pdf_text(self, text, record_extra=None):
         with tempfile.TemporaryDirectory() as root:
             root = Path(root)
             record = root / "record.json"
-            record.write_text(json.dumps({"doi": DOI, "title": TITLE}), encoding="utf8")
+            record.write_text(json.dumps({"doi": DOI, "title": TITLE, **(record_extra or {})}), encoding="utf8")
             raw = b"%PDF-synthetic-source-for-output-contract"
             with patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(root)}):
                 with patch.object(self.reader, "get_bytes", return_value=(raw, "application/pdf", "https://publisher.example/paper.pdf", 200)):
@@ -104,8 +140,31 @@ class PDFIdentityTest(unittest.TestCase):
                     + "\n" + heading + "\n" + TITLE + "\n" + DOI + "\f")
             code, receipt, pages, saved = self.invoke_pdf_text(text)
             self.assertEqual(code, 1)
-            self.assertIn("Selected title", receipt["attempts"][0]["error"])
+            self.assertIn("Selected DOI", receipt["attempts"][0]["error"])
             self.assertIsNone(saved)
+
+    def test_title_mentioned_in_front_matter_with_doi_only_in_references_is_rejected(self):
+        text = ("Commentary on " + TITLE + "\n10.9999/commentary\n" + "A different article. " * 20
+                + "\nReferences\n" + DOI + "\f")
+        code, receipt, pages, saved = self.invoke_pdf_text(text)
+        self.assertEqual(code, 1)
+        self.assertIn("Selected DOI", receipt["attempts"][0]["error"])
+        self.assertIsNone(saved)
+
+    def test_primary_pdf_enforces_matching_declared_hash(self):
+        source = {"url": "https://publisher.example/paper.pdf", "doi": DOI, "sha256": "0" * 64}
+        code, receipt, pages, saved = self.invoke_pdf_text(TEXT.decode() + "\f", {"fulltext_pdf": source})
+        self.assertEqual(code, 1)
+        self.assertTrue(all("SHA-256" in attempt["error"] for attempt in receipt["attempts"]))
+        self.assertIsNone(saved)
+
+    def test_primary_pdf_retains_matching_hash_version_and_license(self):
+        source = {"url": "https://publisher.example/paper.pdf", "doi": DOI,
+                  "sha256": hashlib.sha256(b"%PDF-synthetic-source-for-output-contract").hexdigest(),
+                  "version": "version_of_record", "license_url": "https://creativecommons.org/licenses/by/4.0/"}
+        code, receipt, pages, saved = self.invoke_pdf_text(TEXT.decode() + "\f", {"fulltext_pdf": source})
+        self.assertEqual(code, 0)
+        self.assertEqual(receipt["source_used"], {**source, "kind": "primary_pdf"})
 
     def test_pdf_output_keeps_original_text_doi_display_and_page_offsets(self):
         display = "１０.１２３４ / ｅｘａｍｐｌｅ.２０２６"
@@ -121,6 +180,32 @@ class PDFIdentityTest(unittest.TestCase):
         for page in pages["pages"]:
             part = text[page["text_start"]:page["text_end"]]
             self.assertEqual(page["text_sha256"], hashlib.sha256(part.encode()).hexdigest())
+
+    def test_non_pdf_success_removes_an_older_same_name_page_index(self):
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            metadata = root / "record.json"
+            url = "https://publisher.example/article"
+            record = {"doi": DOI, "title": TITLE}
+            metadata.write_text(json.dumps(record), encoding="utf8")
+            responses = [(b"%PDF-synthetic", "application/pdf", url, 200),
+                         (TEXT, "text/plain; charset=utf-8", url, 200)]
+            with patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(root)}):
+                with patch.object(self.reader, "get_bytes", side_effect=responses) as fetch:
+                    with patch.object(self.reader, "pdf_text", return_value=TEXT.decode() + "\f"):
+                        self.assertEqual(self.reader.main([url, "selected", "--paper-json", str(metadata)]), 0)
+                        page_index = root / "papers/selected.pages.json"
+                        self.assertTrue(page_index.is_file())
+                        record["fulltext_text"] = {"url": url, "doi": DOI, "content_type": "text/plain",
+                                                   "sha256": hashlib.sha256(TEXT).hexdigest()}
+                        metadata.write_text(json.dumps(record), encoding="utf8")
+                        self.assertEqual(self.reader.main([url, "selected", "--paper-json", str(metadata)]), 0)
+            self.assertEqual(fetch.call_count, 2)  # One response per run, reused for its alternative decoder.
+            self.assertFalse(page_index.exists())
+            self.assertEqual((root / "papers/selected.txt").read_bytes(), TEXT)
+            receipt = json.loads((root / "papers/selected.receipt.json").read_text(encoding="utf8"))
+            self.assertNotIn("pdf_page_index", receipt)
+            self.assertEqual(receipt["source_used"]["kind"], "fulltext_text")
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -192,6 +277,22 @@ class SourceHandoffTest(unittest.TestCase):
         self.assertEqual(receipt["source_used"], {"kind": "fulltext_text", **self.record()["fulltext_text"]})
         self.assertEqual((self.root / "papers/selected.txt").read_bytes(), TEXT)
         self.assertEqual(Handler.calls, ["/publisher.pdf", "/article.txt"])
+
+    def test_same_url_explicit_text_or_html_reuses_the_response_with_its_decoder(self):
+        html = ("<article><h1>" + TITLE + "</h1><p>" + DOI + "</p><p>" + "Original article evidence. " * 20 + "</p></article>").encode()
+        for kind, content_type, body in [("fulltext_text", "text/plain", TEXT), ("fulltext_html", "text/html", html)]:
+            record = self.record()
+            del record["fulltext_text"]
+            record[kind] = {"url": self.url + "/publisher.pdf", "doi": DOI, "sha256": hashlib.sha256(body).hexdigest()}
+            if kind == "fulltext_text":
+                record[kind]["content_type"] = "text/plain"
+            Handler.routes["/publisher.pdf"] = (200, content_type, body)
+            Handler.calls = []
+            result, receipt = self.invoke(record)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(receipt["source_used"]["kind"], kind)
+            self.assertTrue(receipt["attempts"][1]["response_reused"])
+            self.assertEqual(Handler.calls, ["/publisher.pdf"])
 
     def test_same_doi_index_join_ignores_other_papers(self):
         for container in ["papers", "works"]:

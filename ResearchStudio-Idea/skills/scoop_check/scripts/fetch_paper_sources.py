@@ -45,11 +45,36 @@ def front_matter_dois(text):
         normalized = unicodedata.normalize("NFKC", character).casefold()
         folded.append(normalized)
         offsets.extend([position] * len(normalized))
+    normalized_text = "".join(folded)
     matches = []
-    pattern = r"(?<![a-z0-9])10\.\d{4,9}\s*/\s*[-._;()/:a-z0-9]+"
-    for match in re.finditer(pattern, "".join(folded)):
-        start, end = offsets[match.start()], offsets[match.end() - 1] + 1
-        matches.append({"display": text[start:end], "doi": normalize_doi(match.group()),
+    # Do not stop at an unlisted suffix character and accept a different DOI's
+    # prefix (for example +supplement). Whitespace ends the displayed token;
+    # angle brackets inside a printed suffix must not truncate it either.
+    pattern = r"(?<![a-z0-9])10\.\d{4,9}\s*/\s*\S+"
+    for match in re.finditer(pattern, normalized_text):
+        token = match.group()
+        prefix = normalized_text[:match.start()].rstrip()
+        end_index = len(token)
+        pairs = {")": "(", "]": "[", "}": "{", ">": "<"}
+        while end_index:
+            last = token[end_index - 1]
+            if last in ".,;":
+                end_index -= 1
+            elif (last in pairs and prefix.endswith(pairs[last])
+                  and token[:end_index].count(last) > token[:end_index].count(pairs[last])):
+                end_index -= 1
+                prefix = prefix[:-1].rstrip()
+            elif last in {"\"", "'", "`"} and prefix.endswith(last):
+                end_index -= 1
+                prefix = prefix[:-1].rstrip()
+            else:
+                break
+        candidate = normalize_doi(token[:end_index])
+        if not candidate.split("/", 1)[-1]:
+            continue
+        start = offsets[match.start()]
+        end = offsets[match.start() + end_index - 1] + 1
+        matches.append({"display": text[start:end], "doi": candidate,
                         "text_start": start, "text_end": end})
     return matches
 
@@ -69,7 +94,7 @@ def pdf_page_spans(text):
 
 
 def title_front_matter(text):
-    """A title appearing only in an explicitly headed reference list is not identity."""
+    """Identity evidence must precede an explicitly headed reference list."""
     end = 0
     for line in text.splitlines(keepends=True):
         heading = unicodedata.normalize("NFKC", line).strip().casefold()
@@ -137,11 +162,20 @@ def pdf_text(body):
         try:
             import pdfplumber
             with pdfplumber.open(pdf) as document:
-                return "".join((page.extract_text(use_text_flow=True) or "") + "\f" for page in document.pages)
-        except ImportError:
+                extracted = "".join((page.extract_text(use_text_flow=True) or "") + "\f" for page in document.pages)
+                if not extracted.strip():
+                    raise ValueError("No text extracted")
+                return extracted
+        except Exception as error:
+            pdfplumber_error = error
+        try:
             import fitz
             with fitz.open(stream=body, filetype="pdf") as document:
                 return "".join(page.get_text() + "\f" for page in document)
+        except Exception as error:
+            raise ValueError("PDF extraction failed: pdfplumber " + type(pdfplumber_error).__name__
+                             + ": " + str(pdfplumber_error) + "; PyMuPDF "
+                             + type(error).__name__ + ": " + str(error)) from error
 
 
 def decode_source(body, content_type, kind):
@@ -185,8 +219,19 @@ def alternatives(record, doi):
             raise ValueError(kind + " DOI does not match selected paper")
         if kind == "fulltext_text" and source.get("content_type") != "text/plain":
             raise ValueError("fulltext_text metadata must declare text/plain")
-        result.append({"kind": kind, **source})
+        result.append({**source, "kind": kind})
     return result
+
+
+def primary_source(url, record, doi):
+    source = {"url": url, "kind": "primary_pdf"}
+    metadata = record.get("fulltext_pdf")
+    if isinstance(metadata, dict) and metadata.get("url") == url:
+        if metadata.get("doi") and normalize_doi(metadata["doi"]) != doi:
+            raise ValueError("fulltext_pdf DOI does not match selected paper")
+        source.update(metadata)
+        source["kind"] = "primary_pdf"
+    return source
 
 
 def main(argv=None):
@@ -214,6 +259,7 @@ def main(argv=None):
     receipt["doi"] = doi
     sources = [{"url": args.pdf_url, "kind": "primary_pdf"}]
     seen = set()
+    responses = {}
     alternatives_added = False
     try:
         if args.paper_json:
@@ -225,16 +271,22 @@ def main(argv=None):
             raw, ctype, final_url, status = get_bytes(args.source_index)
             record = select_record(json.loads(raw), doi)
             receipt["index_read"] = {"url": args.source_index, "final_url": final_url, "http": status, "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
+        sources = [primary_source(args.pdf_url, record, doi)]
         while sources:
             source = sources.pop(0)
             url = source["url"]
-            if url in seen:
+            source_key = (url, source["kind"])
+            if source_key in seen:
                 continue
-            seen.add(url)
+            seen.add(source_key)
             attempt = {"url": url, "kind": source["kind"]}
             receipt["attempts"].append(attempt)
             try:
-                raw, ctype, final_url, status = get_bytes(url)
+                if url not in responses:
+                    responses[url] = get_bytes(url)
+                else:
+                    attempt["response_reused"] = True
+                raw, ctype, final_url, status = responses[url]
                 digest = hashlib.sha256(raw).hexdigest()
                 attempt.update(http=status, final_url=final_url, content_type=ctype, bytes=len(raw), sha256=digest)
                 if source.get("sha256") and source["sha256"].lower() != digest:
@@ -246,10 +298,10 @@ def main(argv=None):
                 # front matter; a DOI found only in references is insufficient.
                 page_spans = pdf_page_spans(text) if extracted_type == "application/pdf" else []
                 header = text[:page_spans[0]["text_end"]] if page_spans else text[:16000]
-                doi_matches = [match for match in front_matter_dois(header) if match["doi"] == doi]
+                title_header = title_front_matter(header)
+                doi_matches = [match for match in front_matter_dois(title_header) if match["doi"] == doi]
                 if not doi or not doi_matches:
                     raise ValueError("Selected DOI was not found in source front matter")
-                title_header = title_front_matter(header)
                 if title_key(record["title"]) not in title_key(title_header):
                     raise ValueError("Selected title was not found in source front matter before references")
                 text_path = output / (args.pdf_name + ".txt")
@@ -265,12 +317,15 @@ def main(argv=None):
                                             for page in page_spans]}
                     page_index_path.write_text(json.dumps(page_index, ensure_ascii=False, indent=2), encoding="utf-8")
                     receipt.update(pdf_page_index=str(page_index_path), pdf_page_count=len(page_spans))
+                else:
+                    (output / (args.pdf_name + ".pages.json")).unlink(missing_ok=True)
                 receipt.update(status="ok", title=(record or {}).get("title"), source_used=source,
                     extracted_content_type=extracted_type, text_path=str(text_path), text_characters=len(text),
                     text_sha256=hashlib.sha256(text.encode("utf-8")).hexdigest(),
                     identity_check="same_doi_and_title_in_front_matter" if record else "primary_pdf_only",
                     identity_front_matter_scope="PDF physical page 1" if page_spans else "first 16000 text characters",
                     identity_title_text_end=len(title_header),
+                    identity_doi_text_end=len(title_header),
                     doi_evidence=doi_matches, unicode_replacement_characters=text.count("\ufffd"))
                 break
             except urllib.error.HTTPError as error:

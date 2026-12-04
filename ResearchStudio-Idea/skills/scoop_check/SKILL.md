@@ -125,7 +125,7 @@ For each high-potential candidate, retrieve and read the full paper using the re
    PDF handoff extraction uses explicit UTF-8 and plain reading order before
    layout fallback, so two-column text does not interleave a paper's title.
    Identity checks use a complete DOI token and the selected title on the first
-   physical PDF page, with the title before any explicit references heading.
+   physical PDF page, with both title and DOI before any explicit references heading.
    A target paper cited only in another article's reference list is insufficient.
    Full-width DOI glyphs and slash spacing are normalized
    only for comparison; `doi_evidence` keeps the original displayed spelling.
@@ -135,7 +135,11 @@ For each high-potential candidate, retrieve and read the full paper using the re
    page, not the journal's printed page number. The receipt records any Unicode
    replacement characters; inspect the original PDF for affected passages.
    Without Poppler, the existing pdfplumber fallback uses text-flow order and
-   keeps the same page boundaries; PyMuPDF remains the last available fallback.
+   keeps the same page boundaries; extraction errors also fall back to PyMuPDF.
+   Supplied PDF metadata for the primary URL is validated and retained on primary
+   success. If a URL returns readable HTML or TXT, its explicitly supplied kind
+   can reuse that response after PDF decoding fails. A non-PDF replacement removes
+   a previous same-name page index so its offsets cannot describe different text.
 
 From the full paper, extract a richer record that **supersedes** the abstract-level entry:
 
