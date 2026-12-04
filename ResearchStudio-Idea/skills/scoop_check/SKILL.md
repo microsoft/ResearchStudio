@@ -100,6 +100,28 @@ For each high-potential candidate, retrieve and read the full paper using the re
 3. **Read the extracted text.** Use the `Read` tool on the printed `.txt` path. Focus on the introduction (for claimed contributions), the method section (for the actual mechanism), the experiments section (for scope and assumptions), and the conclusion / limitations. Skim related-work for what the authors themselves consider prior art — this often surfaces additional papers to triage.
 4. **Fall back gracefully.** If `fetch_paper.sh` exits non-zero (paywall, 403, dead link, scanned-image PDF that no extractor can handle), try `WebFetch` on the abstract / HTML version with a targeted question, and record the limitation explicitly. Do not pretend to have read the full paper when you have not — the deep dive's value comes from grounding judgments in the body of the work.
 
+   Before reducing the candidate to abstract-only, use an explicit same-paper
+   source handoff when one is available. A paper JSON record can contain typed
+   `fulltext_text`, `fulltext_html` or `fulltext_pdf` objects with `url`, optional
+   `doi`, version, licence and SHA-256 provenance. `fulltext_text` must declare
+   `content_type: "text/plain"`. Preserve the DOI from the selected candidate;
+   do not replace it with another paper or guess an author's domain.
+
+   ```bash
+   scripts/fetch_paper.sh "<PDF_URL>" "<pdf_name>" --paper-json "<record.json>"
+   # Or join the selected DOI against an explicitly provided source index:
+   scripts/fetch_paper.sh "<PDF_URL>" "<pdf_name>" --doi "<DOI>" --source-index "<index_URL>"
+   ```
+
+   This mode tries the original PDF once, then the supplied readable text,
+   HTML and PDF alternatives. It requires the same DOI and paper title in
+   alternative source front matter and verifies any supplied content hash.
+   Read the resulting text and `<pdf_name>.receipt.json`; keep the source URL,
+   version and scope in the candidate record. A publisher-HTML text extract
+   is not a PDF and may omit figure artwork. A successful download alone does
+   not establish that a claim is supported. If no supplied source works, retain
+   the failure receipt and continue with the explicit abstract-only limitation.
+
 From the full paper, extract a richer record that **supersedes** the abstract-level entry:
 
 | Field | What to capture (from full text) |

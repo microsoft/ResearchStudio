@@ -3,6 +3,8 @@
 #
 # Usage:
 #   scripts/fetch_paper.sh <PDF_URL> <pdf_name>
+#   scripts/fetch_paper.sh <PDF_URL> <pdf_name> --doi <DOI> --source-index <URL>
+#   scripts/fetch_paper.sh <PDF_URL> <pdf_name> --paper-json <record.json>
 #
 # Behavior:
 #   1. Downloads the PDF to ${CLAUDE_PROJECT_DIR}/papers/<pdf_name>.pdf via curl
@@ -23,6 +25,19 @@
 
 set -u
 set -o pipefail
+
+# Optional same-paper source handoff. Keep the original two-argument PDF path
+# unchanged; this mode consumes explicit, typed source metadata after a failure.
+if [[ $# -gt 2 ]]; then
+  SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+  for PYTHON_CMD in python3 python; do
+    if command -v "${PYTHON_CMD}" >/dev/null 2>&1 && "${PYTHON_CMD}" -c 'import sys; sys.exit(sys.version_info.major != 3)' >/dev/null 2>&1; then
+      exec "${PYTHON_CMD}" "${SCRIPT_DIR}/fetch_paper_sources.py" "$@"
+    fi
+  done
+  echo "FAILED: source handoff requires Python 3" >&2
+  exit 1
+fi
 
 if [[ $# -ne 2 ]]; then
   echo "Usage: $0 <PDF_URL> <pdf_name>" >&2
