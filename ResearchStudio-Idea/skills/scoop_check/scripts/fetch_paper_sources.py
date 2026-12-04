@@ -208,6 +208,64 @@ def select_record(payload, doi):
     return matches[0]
 
 
+def pmcid_key(value):
+    value = str(value or "").strip()
+    if re.fullmatch(r"(?:PMC)?\d+", value, flags=re.I):
+        return re.sub(r"^PMC", "", value, flags=re.I)
+    parsed = urllib.parse.urlparse(value)
+    if (parsed.hostname or "").lower() in {"pmc.ncbi.nlm.nih.gov", "www.ncbi.nlm.nih.gov", "ncbi.nlm.nih.gov"}:
+        match = re.search(r"/(?:pmc/)?articles/(?:PMC)?(\d+)(?:/|$)", parsed.path, flags=re.I)
+        return match[1] if match else ""
+    return ""
+
+
+def metadata_pdf_sources(record, doi):
+    """Use OA PDF locations already returned by normal paper-search.
+
+    Provider rights/version claims remain labelled as metadata, not an actual
+    body inspection. No URL is guessed and no extra record lookup is performed.
+    """
+    result = []
+    known_pmcid = pmcid_key(record.get("pmcid") or (record.get("identifiers") or {}).get("pmcid"))
+    for metadata in record.get("source_metadata") or []:
+        if not isinstance(metadata, dict) or metadata.get("source") != "open_alex":
+            continue
+        source_doi = normalize_doi(metadata.get("doi"))
+        if not source_doi:
+            continue
+        if source_doi != doi:
+            raise ValueError("OpenAlex source metadata DOI does not match selected paper")
+        source_pmcid = pmcid_key(metadata.get("pmcid"))
+        if known_pmcid and source_pmcid and known_pmcid != source_pmcid:
+            raise ValueError("OpenAlex source metadata PMCID does not match selected paper")
+        for location in metadata.get("locations") or []:
+            if not isinstance(location, dict) or location.get("is_oa") is not True:
+                continue
+            url = location.get("pdf_url")
+            if not isinstance(url, str) or any(c.isspace() for c in url):
+                continue
+            try:
+                parsed = urllib.parse.urlparse(url)
+                _ = parsed.port
+                if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username is not None or parsed.password is not None:
+                    continue
+            except ValueError:
+                continue
+            location_pmcid = pmcid_key(url)
+            if location_pmcid and (source_pmcid or known_pmcid) and location_pmcid != (source_pmcid or known_pmcid):
+                raise ValueError("OpenAlex PMC PDF location does not match supplied PMCID")
+            source = {"url": url, "kind": "fulltext_pdf", "doi": doi,
+                      "source_url": location.get("landing_page_url") or metadata.get("id"),
+                      "provider": "open_alex", "provider_record_url": metadata.get("id"),
+                      "provider_field": "source_metadata.locations.pdf_url",
+                      "provider_is_oa": True, "provider_license": location.get("license"),
+                      "provider_version": location.get("version"),
+                      "provider_pmcid": metadata.get("pmcid")}
+            if source not in result:
+                result.append(source)
+    return result
+
+
 def alternatives(record, doi):
     result = []
     # Prefer supplied readable article text before re-downloading a PDF.
@@ -220,6 +278,11 @@ def alternatives(record, doi):
         if kind == "fulltext_text" and source.get("content_type") != "text/plain":
             raise ValueError("fulltext_text metadata must declare text/plain")
         result.append({**source, "kind": kind})
+    # Explicit typed handoffs retain priority and their hashes cannot be
+    # weakened by another unpinned route to the same URL.
+    explicit_urls = {source["url"] for source in result}
+    result.extend(source for source in metadata_pdf_sources(record, doi)
+                  if source["url"] not in explicit_urls)
     return result
 
 
@@ -231,6 +294,12 @@ def primary_source(url, record, doi):
             raise ValueError("fulltext_pdf DOI does not match selected paper")
         source.update(metadata)
         source["kind"] = "primary_pdf"
+    else:
+        for supplied in metadata_pdf_sources(record, doi):
+            if supplied["url"] == url:
+                source.update(supplied)
+                source["kind"] = "primary_pdf"
+                break
     return source
 
 

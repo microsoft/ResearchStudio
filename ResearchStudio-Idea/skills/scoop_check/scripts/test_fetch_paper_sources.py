@@ -25,6 +25,84 @@ def load_reader():
     return module
 
 
+class DiscoveredMetadataTest(unittest.TestCase):
+    def setUp(self):
+        self.reader = load_reader()
+        self.url = "https://pmc.ncbi.nlm.nih.gov/articles/PMC12345/pdf/article.pdf"
+        self.record = {"doi": DOI, "title": TITLE, "pmcid": "PMC12345", "source_metadata": [{
+            "source": "open_alex", "id": "https://openalex.org/W123", "doi": "https://doi.org/" + DOI,
+            "pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/12345",
+            "locations": [{"is_oa": True, "pdf_url": self.url,
+                           "landing_page_url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC12345/",
+                           "license": "cc-by-nc-nd", "version": "publishedVersion"}]}]}
+
+    def test_only_explicit_boolean_oa_pdf_routes_are_used(self):
+        locations = self.record["source_metadata"][0]["locations"]
+        for value in [False, None, "true", 1]:
+            locations.append({"is_oa": value, "pdf_url": "https://publisher.example/closed.pdf"})
+        for url in ["file:///private/article.pdf", "javascript:article", "https://user:pass@example.org/a.pdf"]:
+            locations.append({"is_oa": True, "pdf_url": url})
+        sources = self.reader.alternatives(self.record, DOI)
+        self.assertEqual([s["url"] for s in sources], [self.url])
+        self.assertEqual(sources[0]["provider_version"], "publishedVersion")
+        self.assertEqual(sources[0]["provider_license"], "cc-by-nc-nd")
+        self.assertNotIn("version", sources[0])  # Actual copy version has not been read.
+        self.assertNotIn("sha256", sources[0])  # No expected byte hash is invented.
+
+    def test_source_doi_and_pmcid_conflicts_are_rejected(self):
+        self.record["source_metadata"][0]["doi"] = "10.1234/different"
+        with self.assertRaisesRegex(ValueError, "DOI"):
+            self.reader.alternatives(self.record, DOI)
+        self.record["source_metadata"][0]["doi"] = DOI
+        self.record["source_metadata"][0]["pmcid"] = "PMC999"
+        with self.assertRaisesRegex(ValueError, "PMCID"):
+            self.reader.alternatives(self.record, DOI)
+        self.record["source_metadata"][0]["pmcid"] = "PMC12345"
+        self.record["source_metadata"][0]["locations"][0]["pdf_url"] = "https://pmc.ncbi.nlm.nih.gov/articles/PMC999/pdf/article.pdf"
+        with self.assertRaisesRegex(ValueError, "PMCID"):
+            self.reader.alternatives(self.record, DOI)
+
+    def test_same_url_primary_retains_provider_provenance(self):
+        source = self.reader.primary_source(self.url, self.record, DOI)
+        self.assertEqual(source["kind"], "primary_pdf")
+        self.assertEqual(source["provider_record_url"], "https://openalex.org/W123")
+        self.assertEqual(source["provider_pmcid"], "https://www.ncbi.nlm.nih.gov/pmc/articles/12345")
+
+    def test_candidate_url_can_fail_then_discovered_oa_location_is_read(self):
+        from urllib.error import HTTPError
+        with tempfile.TemporaryDirectory() as scratch:
+            path = Path(scratch) / "candidate.json"
+            path.write_text(json.dumps(self.record), encoding="utf-8")
+            with patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": scratch}):
+                with patch.object(self.reader, "get_bytes", side_effect=[
+                        HTTPError("https://doi.org/" + DOI, 403, "Forbidden", {}, None),
+                        (b"%PDF-fixture", "application/pdf", self.url, 200)]) as get:
+                    with patch.object(self.reader, "pdf_text", return_value=TEXT.decode() + "\f"):
+                        code = self.reader.main(["https://doi.org/" + DOI, "selected", "--paper-json", str(path)])
+            receipt = json.loads((Path(scratch) / "papers/selected.receipt.json").read_text())
+            self.assertEqual(code, 0)
+            self.assertEqual(get.call_count, 2)
+            self.assertEqual(receipt["attempts"][0]["http"], 403)
+            self.assertEqual(receipt["source_used"]["url"], self.url)
+            self.assertEqual(receipt["source_used"]["provider_license"], "cc-by-nc-nd")
+            self.assertEqual(receipt["identity_check"], "same_doi_and_title_in_front_matter")
+
+    def test_metadata_cannot_bypass_an_explicit_hash_at_the_same_url(self):
+        self.record["fulltext_pdf"] = {"url": self.url, "sha256": "0" * 64}
+        self.assertEqual(len(self.reader.alternatives(self.record, DOI)), 1)
+        with tempfile.TemporaryDirectory() as scratch:
+            path = Path(scratch) / "candidate.json"
+            path.write_text(json.dumps(self.record), encoding="utf-8")
+            with patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": scratch}):
+                with patch.object(self.reader, "get_bytes", return_value=(b"%PDF-fixture", "application/pdf", self.url, 200)) as get:
+                    code = self.reader.main([self.url, "selected", "--paper-json", str(path)])
+            receipt = json.loads((Path(scratch) / "papers/selected.receipt.json").read_text())
+            self.assertNotEqual(code, 0)
+            self.assertEqual(get.call_count, 1)
+            self.assertTrue(all("SHA-256" in x["error"] for x in receipt["attempts"]))
+            self.assertFalse((Path(scratch) / "papers/selected.txt").exists())
+
+
 class PDFIdentityTest(unittest.TestCase):
     def setUp(self):
         self.reader = load_reader()
