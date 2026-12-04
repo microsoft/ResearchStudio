@@ -10,11 +10,117 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest.mock import MagicMock, patch
 
 SCRIPT = Path(__file__).with_name("fetch_paper_sources.py")
 DOI = "10.1234/example.2026"
 TITLE = "A selected paper about missing clinical evidence"
 TEXT = (TITLE + "\nFormal DOI: " + DOI + "\n" + "Original article evidence and its stated scope. " * 20).encode()
+
+
+def load_reader():
+    spec = importlib.util.spec_from_file_location("fixture_reader", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class PDFIdentityTest(unittest.TestCase):
+    def setUp(self):
+        self.reader = load_reader()
+
+    def test_full_width_doi_retains_its_original_display_and_exact_token(self):
+        display = "１０.１２３４ / ｅｘａｍｐｌｅ.２０２６"
+        matches = self.reader.front_matter_dois("正式标识: " + display + "\nAbstract")
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(matches[0]["display"], display)
+        self.assertEqual(matches[0]["doi"], DOI)
+
+    def test_doi_prefix_is_not_a_match_for_a_different_complete_doi(self):
+        for suffix in ["0", "x", "/supplement"]:
+            matches = self.reader.front_matter_dois("DOI: " + DOI + suffix)
+            self.assertFalse(any(match["doi"] == DOI for match in matches))
+
+    def test_parenthesized_doi_suffix_is_still_a_complete_valid_token(self):
+        doi = "10.1234/(example).2026"
+        matches = self.reader.front_matter_dois("DOI: " + doi + "\nAbstract")
+        self.assertEqual([match["doi"] for match in matches], [doi])
+
+    def test_pdf_physical_pages_preserve_an_empty_middle_page(self):
+        text = "first\f\fthird\f"
+        pages = self.reader.pdf_page_spans(text)
+        self.assertEqual([p["physical_page"] for p in pages], [1, 2, 3])
+        self.assertEqual(text[pages[1]["text_start"]:pages[1]["text_end"]], "")
+        self.assertEqual(text[pages[2]["text_start"]:pages[2]["text_end"]], "third")
+
+    def test_pdftotext_uses_explicit_utf8_and_plain_reading_order(self):
+        def extract(command, **kwargs):
+            self.assertEqual(command[1:3], ["-enc", "UTF-8"])
+            self.assertNotIn("-layout", command)
+            Path(command[-1]).write_text("双语标题\f", encoding="utf8")
+            return subprocess.CompletedProcess(command, 0)
+        with patch.object(self.reader.shutil, "which", return_value="pdftotext"):
+            with patch.object(self.reader.subprocess, "run", side_effect=extract):
+                self.assertEqual(self.reader.pdf_text(b"%PDF-synthetic"), "双语标题\f")
+
+    def test_pdfplumber_fallback_uses_text_flow_and_keeps_blank_physical_pages(self):
+        module = MagicMock()
+        pages = [MagicMock(), MagicMock(), MagicMock()]
+        for page, text in zip(pages, ["First bilingual title", "", "Third page"]):
+            page.extract_text.return_value = text
+        module.open.return_value.__enter__.return_value.pages = pages
+        with patch.object(self.reader.shutil, "which", return_value=None):
+            with patch.dict(sys.modules, {"pdfplumber": module}):
+                self.assertEqual(self.reader.pdf_text(b"%PDF-synthetic"), "First bilingual title\f\fThird page\f")
+        for page in pages:
+            page.extract_text.assert_called_once_with(use_text_flow=True)
+
+    def invoke_pdf_text(self, text):
+        with tempfile.TemporaryDirectory() as root:
+            root = Path(root)
+            record = root / "record.json"
+            record.write_text(json.dumps({"doi": DOI, "title": TITLE}), encoding="utf8")
+            raw = b"%PDF-synthetic-source-for-output-contract"
+            with patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(root)}):
+                with patch.object(self.reader, "get_bytes", return_value=(raw, "application/pdf", "https://publisher.example/paper.pdf", 200)):
+                    with patch.object(self.reader, "decode_source", return_value=(text, "application/pdf")):
+                        code = self.reader.main(["https://publisher.example/paper.pdf", "selected", "--paper-json", str(record)])
+            receipt = json.loads((root / "papers/selected.receipt.json").read_text(encoding="utf8"))
+            page_path = root / "papers/selected.pages.json"
+            pages = json.loads(page_path.read_text(encoding="utf8")) if page_path.exists() else None
+            saved = (root / "papers/selected.txt").read_text(encoding="utf8") if (root / "papers/selected.txt").exists() else None
+            return code, receipt, pages, saved
+
+    def test_pdf_doi_only_in_later_references_does_not_establish_identity(self):
+        text = TITLE + "\n" + "First-page background. " * 20 + "\fReferences " + DOI + "\f"
+        code, receipt, pages, saved = self.invoke_pdf_text(text)
+        self.assertEqual(code, 1)
+        self.assertIn("Selected DOI", receipt["attempts"][0]["error"])
+        self.assertIsNone(saved)
+
+    def test_selected_title_and_doi_only_in_first_page_references_are_rejected(self):
+        for heading in ["References", "6. Bibliography", "参考文献："]:
+            text = ("A different paper and its own DOI\n10.9999/other\n" + "Other article evidence. " * 20
+                    + "\n" + heading + "\n" + TITLE + "\n" + DOI + "\f")
+            code, receipt, pages, saved = self.invoke_pdf_text(text)
+            self.assertEqual(code, 1)
+            self.assertIn("Selected title", receipt["attempts"][0]["error"])
+            self.assertIsNone(saved)
+
+    def test_pdf_output_keeps_original_text_doi_display_and_page_offsets(self):
+        display = "１０.１２３４ / ｅｘａｍｐｌｅ.２０２６"
+        wide_title = "".join(chr(ord(char) + 0xFEE0) if "!" <= char <= "~" else char for char in TITLE)
+        text = "论文中文题名\n" + wide_title + "\n" + display + "\n" + "Original scope and evidence. " * 20 + "\f\fThird page.\f"
+        code, receipt, pages, saved = self.invoke_pdf_text(text)
+        self.assertEqual(code, 0)
+        self.assertEqual(saved, text)
+        self.assertEqual(receipt["doi_evidence"][0]["display"], display)
+        self.assertEqual(receipt["identity_front_matter_scope"], "PDF physical page 1")
+        self.assertEqual(pages["page_count"], 3)
+        self.assertEqual(pages["source_pdf_sha256"], hashlib.sha256(b"%PDF-synthetic-source-for-output-contract").hexdigest())
+        for page in pages["pages"]:
+            part = text[page["text_start"]:page["text_end"]]
+            self.assertEqual(page["text_sha256"], hashlib.sha256(part.encode()).hexdigest())
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -73,7 +179,8 @@ class SourceHandoffTest(unittest.TestCase):
             args += ["--doi", DOI, "--source-index", self.url + "/index.json"]
         else:
             args += ["--paper-json", str(metadata)]
-        result = subprocess.run(args, env={**os.environ, "CLAUDE_PROJECT_DIR": str(self.root)}, capture_output=True, text=True)
+        result = subprocess.run(args, env={**os.environ, "CLAUDE_PROJECT_DIR": str(self.root), "PYTHONIOENCODING": "utf-8"},
+                                capture_output=True, text=True, encoding="utf-8")
         receipt_path = self.root / "papers/selected.receipt.json"
         receipt = json.loads(receipt_path.read_text(encoding="utf-8")) if receipt_path.exists() else None
         return result, receipt
@@ -175,6 +282,23 @@ class SourceHandoffTest(unittest.TestCase):
         record["fulltext_text"]["sha256"] = hashlib.sha256(body).hexdigest()
         result, receipt = self.invoke(record)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    @unittest.skipUnless(os.environ.get("RS_PDF_SOURCE_FIXTURE_CONFIG"), "Optional private PDF/index fixture config, never downloaded by tests")
+    def test_private_pdf_fixture_reads_original_bytes_and_physical_pages(self):
+        config = json.loads(Path(os.environ["RS_PDF_SOURCE_FIXTURE_CONFIG"]).read_text(encoding="utf8"))
+        raw = Path(config["pdf_file"]).read_bytes()
+        self.assertEqual(hashlib.sha256(raw).hexdigest(), config["pdf_sha256"])
+        Handler.routes["/publisher.pdf"] = (200, "application/pdf", raw)
+        result, receipt = self.invoke(config["record"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(receipt["doi"], config["record"]["doi"].lower())
+        self.assertEqual(receipt["attempts"][0]["sha256"], config["pdf_sha256"])
+        self.assertEqual(receipt["pdf_page_count"], config["expected_physical_pages"])
+        pages = json.loads(Path(receipt["pdf_page_index"]).read_text(encoding="utf8"))
+        self.assertEqual([p["physical_page"] for p in pages["pages"]], list(range(1, config["expected_physical_pages"] + 1)))
+        text = Path(receipt["text_path"]).read_text(encoding="utf8")
+        for page in pages["pages"]:
+            self.assertEqual(hashlib.sha256(text[page["text_start"]:page["text_end"]].encode()).hexdigest(), page["text_sha256"])
 
 
 if __name__ == "__main__":

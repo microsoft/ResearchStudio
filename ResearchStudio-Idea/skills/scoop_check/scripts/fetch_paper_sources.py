@@ -29,7 +29,54 @@ MAX_BYTES = 32 * 1024 * 1024
 
 
 def normalize_doi(value):
-    return re.sub(r"^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)", "", str(value or "").strip(), flags=re.I).lower().rstrip(".,;")
+    value = unicodedata.normalize("NFKC", str(value or "")).strip()
+    value = re.sub(r"^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)", "", value, flags=re.I)
+    return re.sub(r"\s+", "", value).lower().rstrip(".,;")
+
+
+def front_matter_dois(text):
+    """Extract complete DOI tokens, retaining their original displayed spelling.
+
+    PDF fonts can use full-width digits and spaces around a slash. Fold only
+    for matching; the original text and display offsets remain untouched.
+    """
+    folded, offsets = [], []
+    for position, character in enumerate(text):
+        normalized = unicodedata.normalize("NFKC", character).casefold()
+        folded.append(normalized)
+        offsets.extend([position] * len(normalized))
+    matches = []
+    pattern = r"(?<![a-z0-9])10\.\d{4,9}\s*/\s*[-._;()/:a-z0-9]+"
+    for match in re.finditer(pattern, "".join(folded)):
+        start, end = offsets[match.start()], offsets[match.end() - 1] + 1
+        matches.append({"display": text[start:end], "doi": normalize_doi(match.group()),
+                        "text_start": start, "text_end": end})
+    return matches
+
+
+def pdf_page_spans(text):
+    """Physical PDF pages from extractor form feeds, including blank pages."""
+    pages = text.split("\f")
+    if pages[-1] == "":
+        pages.pop()  # The final separator follows the final physical page.
+    spans, start = [], 0
+    for number, page in enumerate(pages, 1):
+        spans.append({"physical_page": number, "text_start": start, "text_end": start + len(page),
+                      "text_sha256": hashlib.sha256(page.encode("utf-8")).hexdigest(),
+                      "unicode_replacement_characters": page.count("\ufffd")})
+        start += len(page) + 1
+    return spans
+
+
+def title_front_matter(text):
+    """A title appearing only in an explicitly headed reference list is not identity."""
+    end = 0
+    for line in text.splitlines(keepends=True):
+        heading = unicodedata.normalize("NFKC", line).strip().casefold()
+        if re.fullmatch(r"(?:\d+[.)]?\s*)?(?:references|bibliography|参考文献)\s*:?", heading):
+            return text[:end]
+        end += len(line)
+    return text
 
 
 def title_key(value):
@@ -81,18 +128,20 @@ def pdf_text(body):
         text = Path(scratch) / "source.txt"
         pdf.write_bytes(body)
         if shutil.which("pdftotext"):
-            for options in (["-layout"], []):
-                result = subprocess.run(["pdftotext", *options, str(pdf), str(text)], capture_output=True, timeout=60)
+            # Plain reading order avoids interleaving columns through a title.
+            # Explicit UTF-8 is needed on installations with a legacy default.
+            for options in ([], ["-layout"]):
+                result = subprocess.run(["pdftotext", "-enc", "UTF-8", *options, str(pdf), str(text)], capture_output=True, timeout=60)
                 if result.returncode == 0 and text.is_file() and text.stat().st_size:
                     return text.read_text(encoding="utf-8", errors="replace")
         try:
-            import fitz
-            with fitz.open(stream=body, filetype="pdf") as document:
-                return "\n\n".join(page.get_text() for page in document)
-        except ImportError:
             import pdfplumber
             with pdfplumber.open(pdf) as document:
-                return "\n\n".join(page.extract_text() or "" for page in document.pages)
+                return "".join((page.extract_text(use_text_flow=True) or "") + "\f" for page in document.pages)
+        except ImportError:
+            import fitz
+            with fitz.open(stream=body, filetype="pdf") as document:
+                return "".join(page.get_text() + "\f" for page in document)
 
 
 def decode_source(body, content_type, kind):
@@ -195,19 +244,34 @@ def main(argv=None):
                     raise ValueError("No substantial full text was extracted")
                 # In explicit handoff mode retain the selected identity in the
                 # front matter; a DOI found only in references is insufficient.
-                header = text[:16000]
-                if not doi or doi not in normalize_doi(header):
+                page_spans = pdf_page_spans(text) if extracted_type == "application/pdf" else []
+                header = text[:page_spans[0]["text_end"]] if page_spans else text[:16000]
+                doi_matches = [match for match in front_matter_dois(header) if match["doi"] == doi]
+                if not doi or not doi_matches:
                     raise ValueError("Selected DOI was not found in source front matter")
-                if title_key(record["title"]) not in title_key(header):
-                    raise ValueError("Selected title was not found in source front matter")
+                title_header = title_front_matter(header)
+                if title_key(record["title"]) not in title_key(title_header):
+                    raise ValueError("Selected title was not found in source front matter before references")
                 text_path = output / (args.pdf_name + ".txt")
                 text_path.write_text(text, encoding="utf-8", newline="")
                 if extracted_type == "application/pdf":
                     (output / (args.pdf_name + ".pdf")).write_bytes(raw)
+                    page_index_path = output / (args.pdf_name + ".pages.json")
+                    page_index = {"source_url": url, "source_pdf_sha256": digest,
+                                  "offset_unit": "unicode_code_points", "page_count": len(page_spans),
+                                  "text_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+                                  "pages": [{**page, "source_locator": "PDF physical page " + str(page["physical_page"]),
+                                             "source_url": urllib.parse.urldefrag(url)[0] + "#page=" + str(page["physical_page"])}
+                                            for page in page_spans]}
+                    page_index_path.write_text(json.dumps(page_index, ensure_ascii=False, indent=2), encoding="utf-8")
+                    receipt.update(pdf_page_index=str(page_index_path), pdf_page_count=len(page_spans))
                 receipt.update(status="ok", title=(record or {}).get("title"), source_used=source,
                     extracted_content_type=extracted_type, text_path=str(text_path), text_characters=len(text),
                     text_sha256=hashlib.sha256(text.encode("utf-8")).hexdigest(),
-                    identity_check="same_doi_and_title_in_front_matter" if record else "primary_pdf_only")
+                    identity_check="same_doi_and_title_in_front_matter" if record else "primary_pdf_only",
+                    identity_front_matter_scope="PDF physical page 1" if page_spans else "first 16000 text characters",
+                    identity_title_text_end=len(title_header),
+                    doi_evidence=doi_matches, unicode_replacement_characters=text.count("\ufffd"))
                 break
             except urllib.error.HTTPError as error:
                 attempt.update(http=error.code, error="HTTP " + str(error.code))

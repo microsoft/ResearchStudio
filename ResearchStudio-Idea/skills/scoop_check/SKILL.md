@@ -122,6 +122,21 @@ For each high-potential candidate, retrieve and read the full paper using the re
    not establish that a claim is supported. If no supplied source works, retain
    the failure receipt and continue with the explicit abstract-only limitation.
 
+   PDF handoff extraction uses explicit UTF-8 and plain reading order before
+   layout fallback, so two-column text does not interleave a paper's title.
+   Identity checks use a complete DOI token and the selected title on the first
+   physical PDF page, with the title before any explicit references heading.
+   A target paper cited only in another article's reference list is insufficient.
+   Full-width DOI glyphs and slash spacing are normalized
+   only for comparison; `doi_evidence` keeps the original displayed spelling.
+   The original extracted text is retained, including form-feed page boundaries.
+   `<pdf_name>.pages.json` maps physical pages to Unicode character offsets,
+   text hashes and source `#page=` locators. Physical page 1 means the first PDF
+   page, not the journal's printed page number. The receipt records any Unicode
+   replacement characters; inspect the original PDF for affected passages.
+   Without Poppler, the existing pdfplumber fallback uses text-flow order and
+   keeps the same page boundaries; PyMuPDF remains the last available fallback.
+
 From the full paper, extract a richer record that **supersedes** the abstract-level entry:
 
 | Field | What to capture (from full text) |
