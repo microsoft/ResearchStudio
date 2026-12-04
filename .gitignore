@@ -9,8 +9,6 @@ desktop.ini
 *.swp
 *.swo
 *~
-.claude/
-.codex/
 
 # ─── Python ──────────────────────────────────────────────────────────
 __pycache__/
@@ -37,3 +35,8 @@ venv/
 *.log
 logs/
 .omc/
+
+# ─── ResearchStudio installer output (skills links, runtime settings) ───
+.claude/
+.codex/
+.qoder/

@@ -86,9 +86,12 @@ def _fetch(url: str) -> bytes:
             with urllib.request.urlopen(req, timeout=30) as r:
                 return r.read()
         except urllib.error.HTTPError as e:
-            if e.code == 429 and attempt < MAX_RETRIES:
+            if e.code in (429, 503) and attempt < MAX_RETRIES:
                 backoff = MIN_INTERVAL_S * (2 ** attempt)  # 4s, 8s, 16s, 32s
-                print(f'  arxiv 429 (rate-limited), backing off {backoff:.0f}s '
+                ra = e.headers.get('Retry-After') if e.headers else None
+                if ra and str(ra).strip().isdigit():
+                    backoff = max(backoff, min(float(ra), 120.0))   # the server's own figure wins
+                print(f'  arxiv {e.code} (rate-limited), backing off {backoff:.0f}s '
                       f'(attempt {attempt + 1}/{MAX_RETRIES})', file=sys.stderr)
                 time.sleep(backoff)
                 continue
@@ -168,12 +171,13 @@ def main():
     since = now - timedelta(days=30 * args.window_months)
     until = now - timedelta(days=30 * args.window_min_months)
     per_query = []
+    _failed = []
     for q in queries:
         try:
             hits = search(q, max_results=args.max_per_query)
         except Exception as e:
             print(f'  arxiv {q!r} failed: {e}', file=sys.stderr)
-            per_query.append([])
+            per_query.append([]); _failed.append(f'{q!r}: {e}')
             continue
         per_query.append([h for h in hits if in_window(h, since, until)])
         # pacing is centralized in _fetch()->_throttle() (>= 4s between requests);
@@ -188,6 +192,8 @@ def main():
         print(f'  arxiv: {sum(len(p) for p in per_query)} in-window across '
               f'{len(queries)} queries -> {len(merged)} kept (round-robin)', file=sys.stderr)
     Path(args.out).write_text(json.dumps(merged, ensure_ascii=False, indent=1))
+    from scripts.coverage import write_status
+    write_status(args.out, len(queries), _failed)
     print(f'wrote {args.out} with {len(merged)} unique papers', file=sys.stderr)
 
 

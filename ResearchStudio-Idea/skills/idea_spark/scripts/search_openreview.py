@@ -30,13 +30,18 @@ def normalize_title(t: str) -> str:
 
 
 def get_client():
+    """Logged-in client when OPENREVIEW_USER/PASS work; otherwise the anonymous client, which reads
+    public submissions (the in-review window this connector exists for) without credentials. Invalid
+    credentials therefore cost nothing but a stderr note; only a missing package disables the connector."""
     if openreview is None:
         raise RuntimeError('openreview-py not installed; pip install openreview-py')
-    return openreview.api.OpenReviewClient(
-        baseurl='https://api2.openreview.net',
-        username=os.environ.get('OPENREVIEW_USER', ''),
-        password=os.environ.get('OPENREVIEW_PASS', ''),
-    )
+    user, pw = os.environ.get('OPENREVIEW_USER', ''), os.environ.get('OPENREVIEW_PASS', '')
+    if user and pw:
+        try:
+            return openreview.api.OpenReviewClient(baseurl='https://api2.openreview.net', username=user, password=pw)
+        except Exception as e:
+            print(f'  openreview: login rejected ({str(e)[:80]}); continuing anonymously', file=sys.stderr)
+    return openreview.api.OpenReviewClient(baseurl='https://api2.openreview.net')
 
 
 def derive_active_venues(now: datetime, custom_venues: list[str] | None = None) -> list[str]:
@@ -169,16 +174,19 @@ def main():
     except Exception as e:
         print(f'openreview unavailable: {e}', file=sys.stderr)
         Path(args.out).write_text('[]')
+        from scripts.coverage import write_status
+        write_status(args.out, len(queries), [f'client: {e}'] * max(1, len(queries)))
         return
 
     per_query = []
+    _failed = []
     for q in queries:
         try:
             # Upper-bound (until) is enforced inside search() against each note's cdate.
             hits = search(client, q, since, venues=venues, max_results=args.max_per_query, until=until)
         except Exception as e:
             print(f'  openreview {q!r} failed: {e}', file=sys.stderr)
-            per_query.append([])
+            per_query.append([]); _failed.append(f'{q!r}: {e}')
             continue
         per_query.append(hits)
         time.sleep(1.0)
@@ -189,6 +197,8 @@ def main():
     merged = interleave_by_query(per_query, lambda h: h.get('title_norm'),
                                  args.max_results, queries=queries)
     Path(args.out).write_text(json.dumps(merged, ensure_ascii=False, indent=1))
+    from scripts.coverage import write_status
+    write_status(args.out, len(queries), _failed)
     print(f'wrote {args.out} with {len(merged)} unique papers', file=sys.stderr)
 
 

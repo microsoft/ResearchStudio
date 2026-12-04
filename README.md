@@ -11,7 +11,7 @@
 [![Status: Active](https://img.shields.io/badge/Status-Active-brightgreen)](https://aka.ms/ResearchStudio)
 
 ResearchStudio is a collection of skills covering the **entire research lifecycle** — from an under-specified research direction to a published paper.
-The skills run on [Claude Code](https://docs.claude.com/en/docs/claude-code/overview) and [Codex](https://developers.openai.com/codex).
+The skills run on [Claude Code](https://docs.claude.com/en/docs/claude-code/overview), [Codex](https://developers.openai.com/codex), [QwenPaw](https://github.com/agentscope-ai/QwenPaw), and [Qoder](https://docs.qoder.com/cli/overview).
 
 ---
 
@@ -69,34 +69,29 @@ conda activate researchstudio
 ```bash
 uv venv --python 3.10
 source .venv/bin/activate
+# For Windows Git Bash:
+# source .venv/Scripts/activate
 # For Windows PowerShell:
 # .venv\Scripts\Activate.ps1
 ```
 
 Then pick one of the two install paths below:
 
-**Option 1 — clone and run `install.sh`** (installs native tools, Python deps, symlinks the skills from a local clone and scaffolds `.env`):
+**Option 1 — clone and run `install.sh`** (sets up dependencies, installs the skills from a local clone, and scaffolds `.env`):
 
 ```bash
 git clone https://github.com/microsoft/ResearchStudio.git && cd ResearchStudio
 bash install.sh
 ```
 
+On Windows, run these commands in Git Bash (Git for Windows). WSL is optional.
+For Reel on Windows, the installer prints `winget` commands for the native tools.
+
 **Option 2 — interactive `npx` installer** (choose which plugins to install, enter your API keys when prompted, and it writes `.env`):
 
 ```bash
 npx github:microsoft/ResearchStudio
 ```
-
-On Windows, run the same installer from Git Bash (Git for Windows; WSL is not
-required):
-
-```bash
-bash install.sh
-```
-
-If Reel's native tools are missing, the installer prints the corresponding
-Windows package-manager commands.
 
 For usage, see [Idea](ResearchStudio-Idea/#usage) and [Reel](ResearchStudio-Reel/#usage).
 We recommend using these skills with model versions $\ge$ `claude-opus-4.6` or `gpt-5.5`.

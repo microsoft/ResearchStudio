@@ -329,6 +329,14 @@ def search_papers(
     return results
 
 
+def _print_crossref_metadata(paper):
+    metadata = paper.get("crossref_metadata", {})
+    if metadata.get("type"):
+        print(f"      Crossref type: {metadata['type']}")
+    if metadata.get("is_review_of"):
+        print("      is-review-of: " + ", ".join(metadata["is_review_of"]))
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(
         description="Search papers across multiple academic sources",
@@ -370,6 +378,10 @@ if __name__ == "__main__":
         help="OPT-IN noise filter: drop papers with relevance score below N "
              "(the number dropped is always printed; default: keep everything)",
     )
+    parser.add_argument(
+        "--json", default=None,
+        help="Write ranked results, including abstracts, to a JSON file",
+    )
     args = parser.parse_args()
     if not args.query and not args.queries:
         parser.error("one of --query / --queries is required")
@@ -397,6 +409,7 @@ if __name__ == "__main__":
                 print(f"  [{i}] {p['title']}")
                 print(f"      Authors: {', '.join(p['authors'][:3])}{'...' if len(p['authors']) > 3 else ''}")
                 print(f"      Year: {p['year']}  Citations: {p['citation_count']}  Venue: {p['venue']}")
+                _print_crossref_metadata(p)
                 print(f"      URL: {p['url']}")
                 print()
             total += len(papers)
@@ -405,8 +418,31 @@ if __name__ == "__main__":
         from postprocess import dedup, rank
         per_source = {s_: len(ps) for s_, ps in results.items()}
         merged = dedup(results)
-        ranked, n_dropped = rank(merged, query_list, min_score=args.min_score)
+        unfiltered_ranked, _ = rank(merged, query_list)
+        ranked, n_dropped = rank(
+            list(unfiltered_ranked), query_list, min_score=args.min_score
+        )
         n_dup = sum(per_source.values()) - len(merged)
+        if args.json:
+            json_path = Path(args.json)
+            json_path.parent.mkdir(parents=True, exist_ok=True)
+            json_path.write_text(
+                json.dumps(
+                    {
+                        "queries": query_list,
+                        "start_year": args.start_year,
+                        "end_year": args.end_year,
+                        "per_source_hits": per_source,
+                        "unique_papers": len(merged),
+                        "duplicates_merged": n_dup,
+                        "papers_dropped_by_min_score": n_dropped,
+                        "papers": unfiltered_ranked,
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
         print("\nper-source hits: " + ", ".join(f"{k}={v}" for k, v in per_source.items()))
         print(f"unique papers: {len(merged)} ({n_dup} cross-source duplicate records merged)")
         if n_dropped:
@@ -422,6 +458,7 @@ if __name__ == "__main__":
             print(f"      Authors: {', '.join(p['authors'][:3])}{'...' if len(p['authors']) > 3 else ''}")
             print(f"      Year: {p['year']}  Citations: {p['citation_count']}  Venue: {p['venue']}")
             print(f"      Sources: {srcs}" + (f"  {ids}" if ids else ""))
+            _print_crossref_metadata(p)
             print(f"      URL: {p['url']}")
             print()
         print(f"Total: {len(ranked)} unique papers (ranked; surveys sunk to the bottom).")
