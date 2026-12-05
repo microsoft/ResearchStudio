@@ -69,18 +69,23 @@ conda activate researchstudio
 ```bash
 uv venv --python 3.10
 source .venv/bin/activate
+# For Windows Git Bash:
+# source .venv/Scripts/activate
 # For Windows PowerShell:
 # .venv\Scripts\Activate.ps1
 ```
 
 Then pick one of the two install paths below:
 
-**Option 1 — clone and run `install.sh`** (installs native tools, Python deps, symlinks the skills from a local clone and scaffolds `.env`):
+**Option 1 — clone and run `install.sh`** (sets up dependencies, installs the skills from a local clone, and scaffolds `.env`):
 
 ```bash
 git clone https://github.com/microsoft/ResearchStudio.git && cd ResearchStudio
 bash install.sh
 ```
+
+On Windows, run these commands in Git Bash (Git for Windows). WSL is optional.
+For Reel on Windows, the installer prints `winget` commands for the native tools.
 
 **Option 2 — interactive `npx` installer** (choose which plugins to install, enter your API keys when prompted, and it writes `.env`):
 

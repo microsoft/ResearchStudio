@@ -7,10 +7,11 @@
 #   • which agent runtimes to link into — Claude Code, Codex, QwenPaw, and/or Qoder
 #
 # Auto-detects OS + Python, installs each bundle's native and Python deps,
-# and symlinks the selected skills into <repo-root>/.claude/skills/ and/or
+# and installs the selected skills into <repo-root>/.claude/skills/ and/or
 # <repo-root>/.codex/skills/ and/or <repo-root>/.qoder/skills/ (all git-ignored).
-# QwenPaw gets real copies in its shared skill pool instead of links — its
-# scanner rejects symlinked skill dirs. Idempotent — safe to re-run.
+# Uses symlinks on Unix and junctions on Windows, with a copy fallback.
+# QwenPaw always gets real copies in its shared skill pool.
+# Idempotent — safe to re-run.
 #
 # Usage:
 #   bash install.sh                              # interactive prompts
@@ -169,13 +170,13 @@ case "$(uname -s)" in
     elif command -v dnf     >/dev/null 2>&1; then PKG=dnf
     elif command -v pacman  >/dev/null 2>&1; then PKG=pacman
     else PKG=none; fi ;;
-  MINGW*|MSYS*|CYGWIN*|Windows*)
-    echo "Windows shell detected — install.sh is a bash script. Run it inside WSL (Ubuntu):"
-    echo "    wsl --install        # one-time, then reopen Ubuntu and re-run: bash install.sh"
-    exit 1 ;;
+  MINGW*|MSYS*|CYGWIN*|Windows*) OS=windows; PKG=none ;;
   *) OS=unknown; PKG=none ;;
 esac
 echo "  os:           $OS  (package manager: $PKG)"
+if [ "$OS" = windows ]; then
+  export PYTHONUTF8="${PYTHONUTF8:-1}"
+fi
 
 # ---------------------------------------------------------------------------
 # 1) Python detection — Reel needs ≥3.10, Idea-only is happy with ≥3.9
@@ -201,6 +202,10 @@ if [ -z "$PY" ]; then
   exit 1
 fi
 PY_EXE="$("$PY" -c 'import sys; print(sys.executable)')"
+# Native Windows Python can emit CRLF even when called from Bash.
+if [ "$OS" = windows ]; then
+  PY_EXE="${PY_EXE%$'\r'}"
+fi
 # Re-point $PY at the interpreter's absolute path. Steps below run in subshells
 # that `cd` elsewhere, so a caller-supplied relative value — the documented
 # `PYTHON=./.venv/bin/python` — would otherwise stop resolving mid-install.
@@ -241,6 +246,21 @@ pip_install() {
   "$PY" -m pip install --user --upgrade "$@"
 }
 
+# remove_skill_destination <path> — safely remove a prior skill install.
+# cmd rmdir removes Windows junctions without traversing their target.
+remove_skill_destination() {
+  local dst="$1"
+  [ -e "$dst" ] || [ -L "$dst" ] || return 0
+
+  if [ "$OS" = windows ] && command -v cygpath >/dev/null 2>&1 && command -v cmd.exe >/dev/null 2>&1; then
+    local dst_win
+    dst_win="$(cygpath -w "$dst")"
+    MSYS_NO_PATHCONV=1 cmd.exe /c rmdir "$dst_win" >/dev/null 2>&1 || rm -rf "$dst"
+  else
+    rm -rf "$dst"
+  fi
+}
+
 # skill_slot_name <abs_src_dir> — the name a skill declares in its SKILL.md
 # frontmatter. That is the identity agent hosts show the user, and it need not
 # match the directory (idea_spark/ declares name: idea-spark). Falls back to the
@@ -250,6 +270,7 @@ skill_slot_name() {
   name="$(sed -n '2,120p' "$src/SKILL.md" 2>/dev/null \
             | awk '/^---[[:space:]]*$/{ exit } { print }' \
             | sed -n 's/^name:[[:space:]]*//p' | head -n1)"
+  name="${name%$'\r'}"
   name="${name%\"}"; name="${name#\"}"
   printf '%s' "${name:-$(basename "$src")}"
 }
@@ -269,20 +290,35 @@ copy_skill_qwenpaw() {
   printf '   • qwenpaw %s → %s\n' "$name" "$QWENPAW_POOL_DIR/$name"
 }
 
-# link_into <abs_dst> <abs_src> — symlink the skill, falling back to a real copy
-# on a filesystem that won't take symlinks (some mounted / Windows-drive repos).
-# Returns 1 when it had to copy, so the caller can label the line it prints.
+# link_into <runtime> <abs_dst> <abs_src> — install a skill for a runtime.
 link_into() {
-  local dst="$1" src="$2" slot
+  local runtime="$1" dst="$2" src="$3" slot name
   mkdir -p "$(dirname "$dst")"
-  rm -rf "$dst"
+  remove_skill_destination "$dst"
   # A skill installed before its frontmatter name was adopted still sits in the
   # skills dir under its directory name; every host lists both. Clear it.
   slot="$(basename "$src")"
-  [ "$slot" = "$(basename "$dst")" ] || rm -rf "$(dirname "$dst")/$slot"
-  ln -s "$src" "$dst" 2>/dev/null && return 0
+  name="$(basename "$dst")"
+  [ "$slot" = "$name" ] || remove_skill_destination "$(dirname "$dst")/$slot"
+
+  if [ "$OS" = windows ]; then
+    if command -v cygpath >/dev/null 2>&1 && command -v cmd.exe >/dev/null 2>&1; then
+      local src_win dst_win
+      src_win="$(cygpath -w "$src")"
+      dst_win="$(cygpath -w "$dst")"
+      if MSYS_NO_PATHCONV=1 cmd.exe /c mklink /J "$dst_win" "$src_win" >/dev/null; then
+        printf '   • %-7s %s (junction) → %s\n' "$runtime" "$name" "$src"
+        return
+      fi
+    fi
+    warn "could not create a Windows junction for $name — copying instead"
+  elif ln -s "$src" "$dst" 2>/dev/null; then
+    printf '   • %-7s %s → %s\n' "$runtime" "$name" "$src"
+    return
+  fi
+
   cp -R "$src" "$dst"
-  return 1
+  printf '   • %-7s %s (copied) ← %s\n' "$runtime" "$name" "$src"
 }
 
 # link_skill <abs_src_dir>  — into every selected runtime's skills dir.
@@ -291,19 +327,13 @@ link_skill() {
   [ -d "$src" ] || { warn "missing $src — skipped"; return; }
   name="$(skill_slot_name "$src")"
   if [ "$USE_CLAUDE" = 1 ]; then
-    local dst="$CLAUDE_SKILLS_DIR/$name" how="→"
-    link_into "$dst" "$src" || how="(copied)"
-    printf '   • claude  %s %s %s\n' "$name" "$how" "$src"
+    link_into claude "$CLAUDE_SKILLS_DIR/$name" "$src"
   fi
   if [ "$USE_CODEX" = 1 ]; then
-    local dst="$CODEX_SKILLS_DIR/$name" how="→"
-    link_into "$dst" "$src" || how="(copied)"
-    printf '   • codex   %s %s %s\n' "$name" "$how" "$src"
+    link_into codex "$CODEX_SKILLS_DIR/$name" "$src"
   fi
   if [ "$USE_QODER" = 1 ]; then
-    local dst="$QODER_SKILLS_DIR/$name" how="→"
-    link_into "$dst" "$src" || how="(copied)"
-    printf '   • qoder   %s %s %s\n' "$name" "$how" "$src"
+    link_into qoder "$QODER_SKILLS_DIR/$name" "$src"
   fi
   if [ "$USE_QWENPAW" = 1 ]; then
     copy_skill_qwenpaw "$src"
@@ -455,7 +485,14 @@ if [ "$USE_REEL" = 1 ]; then
       ;;
     dnf)    sudo dnf install -y poppler-utils libreoffice ffmpeg || warn "native tools failed — Reel features degrade; install manually if needed" ;;
     pacman) sudo pacman -S --noconfirm poppler libreoffice-fresh ffmpeg || warn "native tools failed — Reel features degrade; install manually if needed" ;;
-    *)      warn "no known package manager — install these manually: ${REEL_APT[*]}" ;;
+    *)
+      warn "no known package manager — install these manually: ${REEL_APT[*]}"
+      if [ "$OS" = windows ]; then
+        warn "with winget: winget install --id oschwartz10612.Poppler --exact"
+        warn "           winget install --id TheDocumentFoundation.LibreOffice --exact"
+        warn "           winget install --id Gyan.FFmpeg --exact"
+      fi
+      ;;
   esac
 
   log "Python dependencies (PyMuPDF, Pillow, numpy, python-docx, qrcode, playwright, imageio-ffmpeg, edge-tts)"
