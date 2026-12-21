@@ -206,6 +206,12 @@ broken record, a merge error) stays terminal: it is a host problem, not a valida
 `run_contract.json` records `depth` at init from `IDEASPARK_DEPTH` (`idea` unless `experiment`); a contract
 without the field was audited in full and reads `experiment`. Depth never changes midway.
 
+`run_contract.json` likewise records `as_of` at init from `IDEASPARK_AS_OF` (YYYY-MM-DD; empty = real
+clock) for forward-prediction runs. `phase0`, `add_host_refs` and `phase3_collision` read it when no
+`--as-of` flag is given (a contradicting flag is refused), so the collision searches that
+`quality_collision` launches itself stay on the run's cutoff, and a host-nominated paper published after
+it is not admitted. Like depth, the cutoff never changes midway.
+
 In BOTH depths the candidate states named VARIABLES with a selection rule or admissible range, not
 constants: a default value, sample size, window, threshold, grid cell or budget arithmetic is not
 required and is not audited. Auditors instantiate variables with their own illustrative values. A finding

@@ -193,6 +193,12 @@ def main():
             print(f'  semanticscholar {q!r} failed: {e}', file=sys.stderr)
             per_query.append([]); _failed.append(f'{q!r}: {e}')
             continue
+        if args.as_of:
+            # The API filter is year-granular, so under backdating it admits papers up to Dec of
+            # the as-of year. Enforce the day-level cutoff client-side (undated records fall back
+            # to the year bound already applied).
+            cutoff = now.strftime('%Y-%m-%d')
+            hits = [h for h in hits if not h.get('published_iso') or h['published_iso'][:10] <= cutoff]
         per_query.append(hits)
         # Rate limit: 1 req/sec cumulative (introductory key tier); anonymous tier ~0.3/sec.
         # Sleep 1.1s with key (safe margin); 3s without (anonymous tier is bursty).
