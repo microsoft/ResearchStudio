@@ -495,7 +495,7 @@ if [ "$USE_REEL" = 1 ]; then
       ;;
   esac
 
-  log "Python dependencies (PyMuPDF, Pillow, numpy, python-docx, qrcode, playwright, imageio-ffmpeg, edge-tts)"
+  log "Python dependencies (PyMuPDF, Pillow, numpy, python-docx, qrcode, playwright, imageio-ffmpeg, edge-tts, fonttools, python-pptx, pdf2image, lxml, pyphen)"
   REEL_PIP=(
     "pymupdf"
     "pillow"
@@ -505,6 +505,11 @@ if [ "$USE_REEL" = 1 ]; then
     "playwright"
     "imageio-ffmpeg"
     "edge-tts>=7.2.8"
+    "fonttools>=4.59"
+    "python-pptx>=1.0"
+    "pdf2image>=1.17"
+    "lxml>=5.0"
+    "pyphen>=0.14"
   )
   if [ "$PY_PACKAGE_MANAGER" = pip ]; then
     "$PY" -m pip install --upgrade pip || true
