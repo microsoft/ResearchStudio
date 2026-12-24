@@ -551,9 +551,22 @@ def run_connector_subprocess(module_path: str, queries_json: str, window_max_mon
         return False
 
 
+def _run_as_of(args) -> str:
+    """The literature cutoff for this command: --as-of, else the run contract's as_of (set at
+    quality_init from IDEASPARK_AS_OF). The contract fallback is what keeps paths that launch
+    retrieval themselves (quality_collision -> phase3_collision) on the run's cutoff. A flag that
+    contradicts the contract is refused: one run must not mix literature states."""
+    from scripts.quality_contract import contract_as_of
+    flag = (getattr(args, 'as_of', '') or '').strip()
+    recorded = contract_as_of(args.out) if getattr(args, 'out', None) else ''
+    if flag and recorded and flag != recorded:
+        raise SystemExit(f'error: --as-of {flag} contradicts the run contract as_of {recorded}')
+    return flag or recorded
+
+
 def cmd_phase0(args) -> int:
     now = assert_sane_now()
-    as_of = getattr(args, 'as_of', '') or ''
+    as_of = _run_as_of(args)
     if as_of:
         # Each connector re-validates and re-reports; this is the orchestrator-level notice.
         print(f'[phase0] --as-of {as_of}: retrieval windows will be computed relative to '
@@ -1031,7 +1044,7 @@ def cmd_phase0(args) -> int:
 
 def cmd_phase3_collision(args) -> int:
     now = assert_sane_now()
-    as_of = getattr(args, 'as_of', '') or ''
+    as_of = _run_as_of(args)
     if as_of:
         print(f'[phase3_collision] --as-of {as_of}: collision windows computed relative to '
               f'{as_of}, not the real clock ({now.date().isoformat()}).', file=sys.stderr)
@@ -1757,6 +1770,7 @@ def main():
     def _cmd_add_host_refs(args):
         import difflib
         out_dir = Path(args.out).resolve()
+        as_of = _run_as_of(args)
         lit_path = out_dir / 'lit_results.json'
         if not lit_path.exists():
             print(f'error: {lit_path} not found — run `phase0` first', file=sys.stderr)
@@ -1839,6 +1853,13 @@ def main():
                 unresolved.append({'title': title, 'why': ref.get('why', ''),
                                    'id_hint': ref.get('id_hint', '')})
                 continue
+            _pub = str(rec.get('published_iso') or '')[:10]
+            if as_of and _pub and _pub > as_of:
+                # A real paper, but one the run's literature state (as_of) could not have seen.
+                unresolved.append({'title': title, 'why': ref.get('why', ''),
+                                   'id_hint': ref.get('id_hint', ''),
+                                   'reason': f'published {_pub}, after as_of {as_of}'})
+                continue
             if (_tnorm(rec.get('title')) in have_titles
                     or (rec.get('arxiv_id') and _ax(rec.get('arxiv_id')) in have_ax)
                     or (rec.get('doi') and (rec.get('doi') or '').lower() in have_doi)):
@@ -1887,11 +1908,14 @@ def main():
             lines = ['# Host-nominated papers that did NOT resolve to a real record',
                      '', 'These titles could not be verified via any connector and were NOT '
                      'admitted to the corpus (a likely hallucination or a title too garbled to '
-                     'match). Review manually if any is genuinely important.', '']
+                     'match), or resolved to a paper published after the run\'s as_of (marked '
+                     '"not admitted"). Review manually if any is genuinely important.', '']
             for u in unresolved:
                 lines.append(f"- **{u['title']}**" + (f" (id_hint: {u['id_hint']})" if u['id_hint'] else ''))
                 if u['why']:
                     lines.append(f"  - why nominated: {u['why']}")
+                if u.get('reason'):
+                    lines.append(f"  - not admitted: {u['reason']}")
             (out_dir / 'host_refs_unresolved.md').write_text('\n'.join(lines) + '\n')
 
         print(f'[add_host_refs] admitted {len(added)} (verified) · '

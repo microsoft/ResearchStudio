@@ -13,6 +13,7 @@ import re
 import tempfile
 import uuid
 from pathlib import Path
+from datetime import datetime
 
 VERSION = 2
 MECHANISM_FIELDS = ('core_mechanism', 'core_mechanism_reasoning', 'core_mechanism_steps',
@@ -65,7 +66,28 @@ def init_run(run):
         raise ValueError('Refusing to migrate a nonempty historical run. Use a new run directory.')
     atomic_json(d / 'run_contract.json', {'contract_version': VERSION,
                 'purpose': 'research proposal; not experimentally validated',
-                'run_id': str(uuid.uuid4()), 'depth': depth_from_env()})
+                'run_id': str(uuid.uuid4()), 'depth': depth_from_env(),
+                'as_of': as_of_from_env()})
+
+
+def as_of_from_env():
+    """Literature cutoff for a forward-prediction run (IDEASPARK_AS_OF=YYYY-MM-DD), '' = real clock.
+    Fixed at init like depth, so every retrieval of the run — Phase 0, the coverage-check admissions
+    and the Phase 3 collision searches, which `quality_collision` launches itself — reads one date
+    instead of relying on the host to thread a flag through each command."""
+    raw = os.environ.get('IDEASPARK_AS_OF', '').strip()
+    if raw:
+        datetime.strptime(raw, '%Y-%m-%d')  # fail at init, not mid-run
+    return raw
+
+
+def contract_as_of(path):
+    """The run's as_of, looked up from any path inside the run directory ('' when none is recorded)."""
+    for d in [Path(path).resolve(), *Path(path).resolve().parents][:4]:
+        c = d / 'run_contract.json'
+        if c.exists():
+            return (read(c, {}) or {}).get('as_of', '') or ''
+    return ''
 
 
 def depth_from_env():
