@@ -91,14 +91,92 @@ For each high-potential candidate, retrieve and read the full paper using the re
 
 **Budget per paper.** Skim, don't read end-to-end. The deep dive's purpose is to verify the four axes against the body of the paper — not to summarize the whole work. A practical heuristic: once you've quoted or referenced **three concrete passages** that together pin down the problem setup, the core mechanism, and the scope/assumptions, you have enough to fill in the verified record — stop reading. If the extracted `.txt` is unusually large (e.g., a long thesis, a survey, or a paper with extensive appendices), restrict the skim to the introduction, method, and conclusion / limitations sections and note the partial coverage in the candidate's record. If `fetch_paper.sh` fails or produces garbled output, stop early and use the graceful fallback in sub-step 4 below rather than burning the budget on retries.
 
-1. **Resolve a PDF URL.** Start from the source link / ID recorded in Step 3. For arXiv entries, convert `https://arxiv.org/abs/<id>` to `https://arxiv.org/pdf/<id>.pdf`. For OpenReview / ACL Anthology / publisher pages, follow the "PDF" link. Use `WebFetch` first only to locate the PDF URL when it is not obvious (e.g., ask it "what is the direct PDF link on this page?").
-2. **Fetch and extract with the bundled script.** Pick a `<pdf_name>` that identifies the paper (e.g., a slugified title or the arXiv ID like `2310_12345`) so multiple candidates don't clobber each other, then run:
+1. **Resolve a PDF URL.** Start from the source link / ID recorded in Step 3. Pass the selected `paper-search` candidate with its DOI, title and any existing `source_metadata` to the bundled reader. Use a direct PDF from that candidate when available. Otherwise, use the candidate's own URL or its DOI resolver:
+   ```bash
+   scripts/fetch_paper.sh "<candidate URL or DOI URL>" "<pdf_name>" --paper-json "<candidate.json>" --resolve-openalex
+   ```
+   The reader first tries the original and supplied same-paper sources. If they fail, `--resolve-openalex` looks up the selected DOI once with the public OpenAlex API and tries up to three new HTTPS PDF locations marked `is_oa: true`. Omit the option when using only the supplied sources. The DOI lookup is a source handoff after selection. Each downloaded body must pass the selected DOI and title check, and the receipt records the successful version and licence as provider metadata. When a record supplies a PMC landing page, use the biomedical full-text route in step 4.
+
+   For arXiv entries, convert `https://arxiv.org/abs/<id>` to `https://arxiv.org/pdf/<id>.pdf`. For OpenReview / ACL Anthology / publisher pages without such a candidate record, follow the "PDF" link. Use `WebFetch` first only to locate the PDF URL when it is not obvious (e.g., ask it "what is the direct PDF link on this page?").
+2. **Fetch a standalone PDF URL.** If step 1 already ran the bundled reader, proceed to the text or failure handling below. Otherwise, pick a `<pdf_name>` that identifies the paper (e.g., a slugified title or the arXiv ID like `2310_12345`) so multiple candidates don't clobber each other, then run:
    ```bash
    scripts/fetch_paper.sh "<PDF_URL>" "<pdf_name>"
    ```
    The script downloads to `${CLAUDE_PROJECT_DIR}/papers/<pdf_name>.pdf`, verifies the result is a real PDF (HTML error pages saved as `.pdf` are a common failure mode), extracts text with `pdftotext -layout`, and falls back through plain `pdftotext` → `pdfplumber` → `pymupdf` if needed. On success it prints `ok: …` and the final `.txt` path on the last line; on failure it prints `FAILED: <reason>` and exits non-zero.
 3. **Read the extracted text.** Use the `Read` tool on the printed `.txt` path. Focus on the introduction (for claimed contributions), the method section (for the actual mechanism), the experiments section (for scope and assumptions), and the conclusion / limitations. Skim related-work for what the authors themselves consider prior art — this often surfaces additional papers to triage.
-4. **Fall back gracefully.** If `fetch_paper.sh` exits non-zero (paywall, 403, dead link, scanned-image PDF that no extractor can handle), try `WebFetch` on the abstract / HTML version with a targeted question, and record the limitation explicitly. Do not pretend to have read the full paper when you have not — the deep dive's value comes from grounding judgments in the body of the work.
+4. **Recover the article body after a PDF failure.** Keep each failed PDF
+   receipt. For selected biomedical candidates still missing a verified body,
+   use a registered structured full-text reader before falling back to the abstract.
+
+   - Read the article identifiers from the unchanged candidate, its
+     `source_metadata` or the PDF receipt's verified `openalex_lookup.pmcid`.
+     Normalize a PMC article identifier or NCBI PMC article
+     link to `PMC` followed by its digits. Match it to the same work; skip
+     ambiguous or conflicting identifiers. An exact DOI or PMID also works
+     when the reader accepts it. Do not construct a full-text URL.
+   - If pyEuropePMC MCP is available, call `get_papers_fulltext_batch` once for
+     these unresolved candidates. Set `max_chars_per_paper` to 16000 and
+     `max_total_chars` to 40000. Request sections relevant to the comparison,
+     such as methods, results, or limitations. The tool matches headings, so
+     use its outline or a narrower section read if a needed passage is missing.
+   - Check the returned title and PMCID against the candidate and carry its
+     formal DOI into the evidence record. If the returned identity is
+     incomplete or ambiguous, verify the DOI-to-PMCID match with the reader's
+     metadata lookup before using the body. Require relevant body text from an
+     `ok` result. A truncation flag limits coverage even if the needed passage
+     is present. Record the reader, scope, and section or paragraph locators.
+   - If that reader is unavailable or does not return a usable body, use an
+     already-installed BioMCP where applicable:
+     ```bash
+     biomcp get article "<same-paper PMID or PMCID>" fulltext --json
+     ```
+   - For candidates still unresolved, use the existing typed source handoff
+     below or ask `WebFetch` for a targeted check of the original HTML. Report
+     abstract-only coverage when no body was verified. Confirm the source
+     itself before assigning a manuscript version or reuse rights. The
+     structured readers are optional and require no ResearchStudio dependency
+     installation.
+
+   Before reducing the candidate to abstract-only, use an explicit same-paper
+   source handoff when one is available. A paper JSON record can contain typed
+   `fulltext_text`, `fulltext_html` or `fulltext_pdf` objects with `url`, optional
+   `doi`, version, licence and SHA-256 provenance. `fulltext_text` must declare
+   `content_type: "text/plain"`. Preserve the DOI from the selected candidate;
+   do not replace it with another paper or guess an author's domain.
+
+   ```bash
+   scripts/fetch_paper.sh "<PDF_URL>" "<pdf_name>" --paper-json "<record.json>"
+   # Or join the selected DOI against an explicitly provided source index:
+   scripts/fetch_paper.sh "<PDF_URL>" "<pdf_name>" --doi "<DOI>" --source-index "<index_URL>"
+   ```
+
+   This mode tries the original PDF once, then the supplied readable text,
+   HTML and PDF alternatives. It requires the same DOI and paper title in
+   alternative source front matter and verifies any supplied content hash.
+   Read the resulting text and `<pdf_name>.receipt.json`; keep the source URL,
+   version and scope in the candidate record. A publisher-HTML text extract
+   is not a PDF and may omit figure artwork. A successful download alone does
+   not establish that a claim is supported. If no supplied source works, retain
+   the failure receipt and continue with the explicit abstract-only limitation.
+
+   PDF handoff extraction uses explicit UTF-8 and plain reading order before
+   layout fallback, so two-column text does not interleave a paper's title.
+   Identity checks use a complete DOI token and the selected title on the first
+   physical PDF page, with both title and DOI before any explicit references heading.
+   A target paper cited only in another article's reference list is insufficient.
+   Full-width DOI glyphs and slash spacing are normalized
+   only for comparison; `doi_evidence` keeps the original displayed spelling.
+   The original extracted text is retained, including form-feed page boundaries.
+   `<pdf_name>.pages.json` maps physical pages to Unicode character offsets,
+   text hashes and source `#page=` locators. Physical page 1 means the first PDF
+   page, not the journal's printed page number. The receipt records any Unicode
+   replacement characters; inspect the original PDF for affected passages.
+   Without Poppler, the existing pdfplumber fallback uses text-flow order and
+   keeps the same page boundaries; extraction errors also fall back to PyMuPDF.
+   Supplied PDF metadata for the primary URL is validated and retained on primary
+   success. If a URL returns readable HTML or TXT, its explicitly supplied kind
+   can reuse that response after PDF decoding fails. A non-PDF replacement removes
+   a previous same-name page index so its offsets cannot describe different text.
 
 From the full paper, extract a richer record that **supersedes** the abstract-level entry:
 
