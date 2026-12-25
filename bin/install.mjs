@@ -78,7 +78,9 @@ const PLUGINS = [
   { key: 'reel', label: 'ResearchStudio-Reel', dir: 'ResearchStudio-Reel',
     blurb: 'paper2assets · paper2poster · paper2video · paper2blog · paper2reel',
     pip: ['pymupdf', 'pillow', 'numpy', 'python-docx>=1.1.2', 'qrcode',
-          'playwright', 'imageio-ffmpeg', 'edge-tts>=7.2.8'] },
+          'playwright', 'imageio-ffmpeg', 'edge-tts>=7.2.8',
+          'fonttools>=4.59', 'python-pptx>=1.0', 'pdf2image>=1.17', 'lxml>=5.0',
+          'pyphen>=0.14'] },
 ];
 
 const C = { d: '\x1b[2m', b: '\x1b[1m', g: '\x1b[32m', y: '\x1b[33m', c: '\x1b[36m', r: '\x1b[0m' };
