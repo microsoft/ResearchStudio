@@ -60,14 +60,14 @@ We recommend creating an isolated environment first, using either conda or uv:
 **Option 1 — conda:**
 
 ```bash
-conda create -n researchstudio "python>=3.10" -y
+conda create -n researchstudio "python>=3.11" -y
 conda activate researchstudio
 ```
 
 **Option 2 — uv:**
 
 ```bash
-uv venv --python 3.10
+uv venv --python 3.11 --seed
 source .venv/bin/activate
 # For Windows Git Bash:
 # source .venv/Scripts/activate
